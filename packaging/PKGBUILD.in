@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+pkgname=enzui-mcp-center
+pkgver=0.1.0
+pkgrel=12
+pkgdesc='Per-user enzUI capability broker and MCP stdio adapter'
+arch=('x86_64')
+license=('MIT' 'Apache-2.0')
+depends=('glibc' 'gcc-libs' 'systemd')
+source=('payload.tar')
+sha256sums=('@PAYLOAD_SHA256@')
+package() {
+    cp -r --preserve=mode,timestamps --no-preserve=ownership "$srcdir/payload/." "$pkgdir/"
+}

@@ -1,0 +1,10 @@
+[Unit]
+Description=%i without its window, for agents (Flatpak)
+ConditionPathExists=/usr/bin/flatpak
+
+[Service]
+Type=simple
+# The app runs in its own Flatpak sandbox, which holds the access it was
+# installed with; MCP Center starts this unit only for a Flatpak app whose
+# deployed manifest it admitted.
+ExecStart=/usr/bin/flatpak run %i --agent-background

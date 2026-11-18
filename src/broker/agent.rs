@@ -1,0 +1,780 @@
+use super::*;
+
+impl Broker {
+    pub(super) async fn handle_agent(
+        &self,
+        mut stream: UnixStream,
+        peer: AuthenticatedPeer,
+    ) -> Result<()> {
+        let value: Value = tokio::time::timeout(AUTH_TIMEOUT, read_frame(&mut stream)).await??;
+        if peer.wire_version == 3
+            && value
+                .get("operation")
+                .and_then(|op| op.get("operation"))
+                .and_then(Value::as_str)
+                == Some("list_commit_reports")
+        {
+            let request: AgentCommitQuery = serde_json::from_value(value)?;
+            let result = self.commit_page(&peer, request.operation);
+            let response = json!({"request_id":request.request_id,"result":result});
+            tokio::time::timeout(AUTH_TIMEOUT, write_frame(&mut stream, &response)).await??;
+            return Ok(());
+        }
+        // Legacy schemas still reject every extension and every unknown field.
+        let request: AgentRequest = serde_json::from_value(value)?;
+        let request_id = request.request_id;
+        let result = tokio::select! {
+            result = self.process_agent_request(&peer, request) => result,
+            _ = stream.read_u8() => return Ok(()),
+        };
+        tokio::time::timeout(
+            AUTH_TIMEOUT,
+            write_frame(&mut stream, &AgentResponse { request_id, result }),
+        )
+        .await??;
+        Ok(())
+    }
+
+    pub(super) async fn process_agent_request(
+        &self,
+        peer: &AuthenticatedPeer,
+        request: AgentRequest,
+    ) -> Result<AgentPayload, BrokerError> {
+        self.require_active(peer)?;
+        validate_operation(&request.operation)?;
+        // Ending a session or cancelling a call only releases state; a catalog
+        // failure must not keep the caller's grants or calls alive.
+        if !matches!(
+            request.operation,
+            AgentOperation::EndSession | AgentOperation::CancelInvocation { .. }
+        ) {
+            self.refresh_installed().await?;
+        }
+        let request_id = request.request_id;
+        match request.operation {
+            AgentOperation::EndSession => {
+                {
+                    let mut policy = self.policy()?;
+                    policy.once.retain(|key, _| {
+                        key.permission.agent_id != peer.credential_id
+                            || key.session_id != request.session_id
+                    });
+                    policy.sessions.retain(|key| {
+                        key.permission.agent_id != peer.credential_id
+                            || key.session_id != request.session_id
+                    });
+                    policy.pending.retain(|_, pending| {
+                        pending.agent_id != peer.credential_id
+                            || pending.session_id != request.session_id
+                    });
+                }
+                self.cancel_matching(|pending| {
+                    pending.agent_id == peer.credential_id
+                        && pending.session_id == request.session_id
+                });
+                Ok(AgentPayload::SessionEnded)
+            }
+            AgentOperation::ListApps {
+                query,
+                cursor,
+                limit,
+            } => {
+                self.list_apps(query.as_deref(), cursor.as_deref(), limit)
+                    .await
+            }
+            AgentOperation::ListFunctions {
+                app_id,
+                query,
+                cursor,
+                limit,
+            } => {
+                self.list_functions(&app_id, query.as_deref(), cursor.as_deref(), limit)
+                    .await
+            }
+            AgentOperation::InspectFunction {
+                app_id,
+                function_id,
+            } => self.inspect_function(&app_id, &function_id).await,
+            AgentOperation::Invoke {
+                app_id,
+                function_id,
+                arguments,
+                idempotency_key,
+                timeout_ms,
+            } => {
+                self.invoke(
+                    request_id,
+                    peer,
+                    request.session_id,
+                    &app_id,
+                    &function_id,
+                    arguments,
+                    idempotency_key,
+                    timeout_ms,
+                )
+                .await
+            }
+            AgentOperation::CancelInvocation { invocation_id } => {
+                self.cancel_invocation(peer, request.session_id, invocation_id)
+            }
+        }
+    }
+
+    pub(super) async fn list_apps(
+        &self,
+        query: Option<&str>,
+        cursor: Option<&str>,
+        limit: u16,
+    ) -> Result<AgentPayload, BrokerError> {
+        let apps = self.catalog_apps().await;
+        let query = query.unwrap_or_default().to_lowercase();
+        let mut matches = apps
+            .values()
+            .filter(|app| cursor.is_none_or(|cursor| app.registration.app.id.as_str() > cursor))
+            .filter(|app| {
+                query.is_empty()
+                    || app.registration.app.id.to_lowercase().contains(&query)
+                    || app.registration.app.name.to_lowercase().contains(&query)
+                    || app
+                        .registration
+                        .app
+                        .description
+                        .to_lowercase()
+                        .contains(&query)
+            })
+            .map(|app| AppSummary {
+                id: app.registration.app.id.clone(),
+                name: app.registration.app.name.clone(),
+                description: app.registration.app.description.clone(),
+                function_count: app.registration.functions.len(),
+            })
+            .collect::<Vec<_>>();
+        let limit = normalized_limit(limit);
+        let next_cursor = (matches.len() > limit).then(|| matches[limit - 1].id.clone());
+        matches.truncate(limit);
+        Ok(AgentPayload::Apps {
+            apps: matches,
+            next_cursor,
+        })
+    }
+
+    pub(super) async fn list_functions(
+        &self,
+        app_id: &str,
+        query: Option<&str>,
+        cursor: Option<&str>,
+        limit: u16,
+    ) -> Result<AgentPayload, BrokerError> {
+        let apps = self.catalog_apps().await;
+        let app = apps.get(app_id).ok_or_else(|| {
+            BrokerError::new("app_unavailable", "The requested app is not running")
+        })?;
+        let query = query.unwrap_or_default().to_lowercase();
+        let mut functions = app
+            .registration
+            .functions
+            .iter()
+            .filter(|function| cursor.is_none_or(|cursor| function.id.as_str() > cursor))
+            .filter(|function| {
+                query.is_empty()
+                    || function.id.to_lowercase().contains(&query)
+                    || function.title.to_lowercase().contains(&query)
+                    || function.description.to_lowercase().contains(&query)
+            })
+            .map(|function| FunctionSummary {
+                id: function.id.clone(),
+                title: function.title.clone(),
+                description: function.description.clone(),
+                risk: function.risk,
+            })
+            .collect::<Vec<_>>();
+        functions.sort_by(|left, right| left.id.cmp(&right.id));
+        let limit = normalized_limit(limit);
+        let next_cursor = (functions.len() > limit).then(|| functions[limit - 1].id.clone());
+        functions.truncate(limit);
+        Ok(AgentPayload::Functions {
+            app_id: app_id.to_owned(),
+            functions,
+            next_cursor,
+        })
+    }
+
+    pub(super) async fn inspect_function(
+        &self,
+        app_id: &str,
+        function_id: &str,
+    ) -> Result<AgentPayload, BrokerError> {
+        let apps = self.catalog_apps().await;
+        let app = apps.get(app_id).ok_or_else(|| {
+            BrokerError::new("app_unavailable", "The requested app is not running")
+        })?;
+        let function = function(app, function_id)?.clone();
+        Ok(AgentPayload::Function {
+            app_id: app_id.to_owned(),
+            function,
+        })
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Keeps the complete credential, session and function binding explicit at the authorization boundary."
+    )]
+    pub(super) async fn invoke(
+        &self,
+        invocation_id: Uuid,
+        peer: &AuthenticatedPeer,
+        session_id: Uuid,
+        app_id: &str,
+        function_id: &str,
+        arguments: Value,
+        idempotency_key: Option<String>,
+        timeout_ms: u64,
+    ) -> Result<AgentPayload, BrokerError> {
+        if !(1..=120_000).contains(&timeout_ms)
+            || idempotency_key
+                .as_ref()
+                .is_some_and(|key| key.is_empty() || key.len() > 128)
+        {
+            return Err(BrokerError::new(
+                "invalid_input",
+                "Invalid timeout or idempotency key",
+            ));
+        }
+        self.check_rate_limit(&peer.credential_id)?;
+        let started = tokio::time::Instant::now();
+        self.ensure_available(
+            invocation_id,
+            peer,
+            session_id,
+            app_id,
+            function_id,
+            &arguments,
+            timeout_ms,
+        )
+        .await?;
+        let timeout_ms = timeout_ms.saturating_sub(started.elapsed().as_millis() as u64);
+        if timeout_ms == 0 {
+            return Err(BrokerError::new(
+                "timeout",
+                "App activation used the call deadline",
+            ));
+        }
+        // Pin this registration through authorization and enqueueing. Disconnect
+        // or replacement must not clear its grants/contracts and then let a stale
+        // snapshot recreate consent or dispatch work against the old connection.
+        let apps = self.state.apps.read().await;
+        let app = apps.get(app_id).cloned().ok_or_else(|| {
+            BrokerError::new("app_unavailable", "The requested app is not running")
+        })?;
+        let descriptor = function(&app, function_id)?;
+        self.review_policy(descriptor)?;
+        let (input_validator, output_validator) = &app.validators[function_id];
+        if let Err(error) = validate_compiled(input_validator, &arguments, "arguments") {
+            self.state.store.audit(
+                invocation_id,
+                &peer.credential_id,
+                app_id,
+                function_id,
+                AuditOutcome::InvalidArguments,
+            );
+            return Err(error);
+        }
+        let timeout = Duration::from_millis(timeout_ms.max(1)).min(MAX_CALL_TIMEOUT);
+        let app_invocation_id = Uuid::new_v4();
+        let digest = arguments_digest(&arguments);
+        let preview = arguments_preview(&arguments);
+        let invocation = Invocation {
+            invocation_id: app_invocation_id,
+            function_id: function_id.to_owned(),
+            arguments,
+            caller: AgentCaller {
+                credential_id: peer.credential_id.clone(),
+                display_name: peer.display_name.clone(),
+                session_id,
+            },
+            deadline_unix_ms: now_unix_ms()
+                .saturating_add(timeout.as_millis().try_into().unwrap_or(u64::MAX)),
+            idempotency_key,
+        };
+        // The broker's envelope can push a request that fit the agent frame over
+        // the app frame limit; refuse it before any consent is consumed.
+        let message = BrokerToApp::Invoke { invocation };
+        if serde_json::to_vec(&message).is_ok_and(|bytes| bytes.len() > MAX_FRAME_BYTES) {
+            return Err(BrokerError::new(
+                "invalid_input",
+                "The arguments are too large to deliver to the app",
+            ));
+        }
+        // Reserve queue capacity before consuming a single-use permission.
+        let permit = app.sender.try_reserve().map_err(|_| {
+            BrokerError::new(
+                "app_unavailable",
+                "The app is disconnected or its invocation queue is full",
+            )
+        })?;
+        let (result_sender, result_receiver) = oneshot::channel();
+        {
+            let mut invocations = self.state.invocations.lock().expect("invocation lock");
+            if invocations.contains_key(&invocation_id) {
+                return Err(BrokerError::new(
+                    "duplicate_request",
+                    "The request ID is already in use",
+                ));
+            }
+            if invocations.len() >= MAX_CONCURRENT_INVOCATIONS {
+                return Err(BrokerError::new(
+                    "broker_busy",
+                    "The broker has reached its concurrent invocation limit",
+                ));
+            }
+            let mut commits = CommitLedger::tracks(app.wire_version, descriptor.risk)
+                .then(|| self.state.commits.lock().expect("commit ledger lock"));
+            if commits.as_mut().is_some_and(|ledger| {
+                !ledger.can_admit(app_invocation_id, std::time::Instant::now())
+            }) {
+                return Err(BrokerError::new(
+                    "broker_busy",
+                    "Commit report retention is full; retry later",
+                ));
+            }
+            self.authorize(
+                invocation_id,
+                peer,
+                session_id,
+                &app,
+                descriptor,
+                &digest,
+                preview,
+                true,
+            )?;
+            if let Some(ledger) = commits.as_mut() {
+                ledger
+                    .admit(
+                        CommitIdentity {
+                            invocation_id: app_invocation_id,
+                            request_id: invocation_id,
+                            agent_id: peer.credential_id.clone(),
+                            app_id: app_id.to_owned(),
+                            function_id: function_id.to_owned(),
+                            session_id,
+                        },
+                        app.connection_id,
+                        std::time::Instant::now(),
+                    )
+                    .map_err(|_| {
+                        BrokerError::new("broker_busy", "Commit report identity unavailable")
+                    })?;
+            }
+            // Admission and queueing share the invocation lock: cancellation
+            // must never reach the app before the Invoke it is cancelling.
+            self.state.store.audit(
+                invocation_id,
+                &peer.credential_id,
+                app_id,
+                function_id,
+                AuditOutcome::Dispatched,
+            );
+            invocations.insert(
+                invocation_id,
+                PendingInvocation {
+                    invocation_id: app_invocation_id,
+                    app_id: app_id.to_owned(),
+                    function_id: function_id.to_owned(),
+                    connection_id: app.connection_id,
+                    agent_id: peer.credential_id.clone(),
+                    session_id,
+                    app_sender: app.sender.clone(),
+                    result_sender,
+                },
+            );
+            permit.send(message);
+        }
+        drop(apps);
+        let _guard = InvocationGuard {
+            state: Arc::clone(&self.state),
+            id: invocation_id,
+            app_invocation_id,
+        };
+
+        let event = match tokio::time::timeout(timeout, result_receiver).await {
+            Ok(Ok(event)) => event,
+            Ok(Err(_)) => {
+                self.state.store.audit(
+                    invocation_id,
+                    &peer.credential_id,
+                    app_id,
+                    function_id,
+                    AuditOutcome::AppDisconnected,
+                );
+                self.state
+                    .end_commit(app_invocation_id, AuditOutcome::AppDisconnected);
+                return Err(BrokerError::new(
+                    "app_unavailable",
+                    "The app disconnected before returning a result",
+                ));
+            }
+            Err(_) => {
+                {
+                    let mut invocations = self.state.invocations.lock().expect("invocation lock");
+                    if invocations
+                        .get(&invocation_id)
+                        .is_some_and(|pending| pending.invocation_id == app_invocation_id)
+                    {
+                        invocations.remove(&invocation_id);
+                    }
+                }
+                let _ = app.sender.try_send(BrokerToApp::Cancel {
+                    invocation_id: app_invocation_id,
+                    reason: "deadline exceeded".to_owned(),
+                });
+                self.state.store.audit(
+                    invocation_id,
+                    &peer.credential_id,
+                    app_id,
+                    function_id,
+                    AuditOutcome::Timeout,
+                );
+                self.state
+                    .end_commit(app_invocation_id, AuditOutcome::Timeout);
+                return Err(BrokerError::new(
+                    "deadline_exceeded",
+                    "The app did not complete the call before its deadline",
+                ));
+            }
+        };
+
+        match event {
+            InvocationEvent::Completed { result, .. } => {
+                let result_bytes = serde_json::to_vec(&result).map_err(|_| {
+                    BrokerError::new("invalid_app_result", "The app returned invalid JSON")
+                })?;
+                if result_bytes.len() > descriptor.max_result_bytes as usize {
+                    self.state.store.audit(
+                        invocation_id,
+                        &peer.credential_id,
+                        app_id,
+                        function_id,
+                        AuditOutcome::ResultTooLarge,
+                    );
+                    self.state
+                        .end_commit(app_invocation_id, AuditOutcome::ResultTooLarge);
+                    return Err(BrokerError::new(
+                        "result_too_large",
+                        "The app result exceeded its declared limit; use pagination",
+                    ));
+                }
+                self.require_active(peer)?;
+                if let Err(error) = validate_compiled(output_validator, &result, "app result") {
+                    self.state.store.audit(
+                        invocation_id,
+                        &peer.credential_id,
+                        app_id,
+                        function_id,
+                        AuditOutcome::InvalidAppResult,
+                    );
+                    self.state
+                        .end_commit(app_invocation_id, AuditOutcome::InvalidAppResult);
+                    return Err(error);
+                }
+                self.state.store.audit(
+                    invocation_id,
+                    &peer.credential_id,
+                    app_id,
+                    function_id,
+                    AuditOutcome::Completed,
+                );
+                self.state
+                    .end_commit(app_invocation_id, AuditOutcome::Completed);
+                Ok(AgentPayload::Invocation {
+                    app_id: app_id.to_owned(),
+                    function_id: function_id.to_owned(),
+                    result,
+                })
+            }
+            InvocationEvent::Failed { code, message, .. } => {
+                self.state.store.audit(
+                    invocation_id,
+                    &peer.credential_id,
+                    app_id,
+                    function_id,
+                    AuditOutcome::AppError,
+                );
+                self.state
+                    .end_commit(app_invocation_id, AuditOutcome::AppError);
+                Err(BrokerError::new(
+                    safe_code(&code),
+                    bounded_message(&message),
+                ))
+            }
+            InvocationEvent::Cancelled { .. } => {
+                self.state.store.audit(
+                    invocation_id,
+                    &peer.credential_id,
+                    app_id,
+                    function_id,
+                    AuditOutcome::Cancelled,
+                );
+                self.state
+                    .end_commit(app_invocation_id, AuditOutcome::Cancelled);
+                Err(BrokerError::new(
+                    "cancelled",
+                    "The invocation was cancelled",
+                ))
+            }
+            InvocationEvent::Accepted { .. } | InvocationEvent::Progress { .. } => {
+                Err(BrokerError::new(
+                    "invalid_app_result",
+                    "The app returned a non-terminal event",
+                ))
+            }
+        }
+    }
+
+    pub(super) fn cancel_invocation(
+        &self,
+        peer: &AuthenticatedPeer,
+        session_id: Uuid,
+        invocation_id: Uuid,
+    ) -> Result<AgentPayload, BrokerError> {
+        let pending = {
+            let mut invocations = self.state.invocations.lock().map_err(|_| {
+                BrokerError::new("broker_unavailable", "Invocation state is unavailable")
+            })?;
+            if !invocations.get(&invocation_id).is_some_and(|pending| {
+                pending.agent_id == peer.credential_id && pending.session_id == session_id
+            }) {
+                return Err(BrokerError::new(
+                    "invocation_not_found",
+                    "No invocation belongs to this caller",
+                ));
+            }
+            invocations.remove(&invocation_id)
+        };
+        if let Some(pending) = pending {
+            self.state
+                .end_commit(pending.invocation_id, AuditOutcome::Cancelled);
+            let _ = pending.app_sender.try_send(BrokerToApp::Cancel {
+                invocation_id: pending.invocation_id,
+                reason: "MCP request cancelled".to_owned(),
+            });
+            let _ = pending
+                .result_sender
+                .send(InvocationEvent::Cancelled { invocation_id });
+        }
+        Ok(AgentPayload::Cancelled { invocation_id })
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Keeps the complete credential, session and function binding explicit at the authorization boundary."
+    )]
+    pub(super) fn authorize(
+        &self,
+        request_id: Uuid,
+        peer: &AuthenticatedPeer,
+        session_id: Uuid,
+        app: &RegisteredApp,
+        function: &FunctionDescriptor,
+        digest: &str,
+        preview: Option<String>,
+        consume_once: bool,
+    ) -> Result<(), BrokerError> {
+        self.require_active(peer)?;
+        if self
+            .state
+            .store
+            .installed_app_enabled(&app.registration.app.id)
+            .ok()
+            .flatten()
+            == Some(false)
+        {
+            return Err(BrokerError::new(
+                "app_unavailable",
+                "Installed app was removed",
+            ));
+        }
+        if !self
+            .state
+            .store
+            .credential(&app.registration.app.id, WireRole::App)
+            .ok()
+            .flatten()
+            .is_some_and(|credential| {
+                <[u8; 32]>::from(Sha256::digest(&credential.secret)) == app.secret_digest
+            })
+        {
+            return Err(BrokerError::new(
+                "app_unavailable",
+                "The app credential is no longer active",
+            ));
+        }
+        let key = PermissionKey {
+            agent_id: peer.credential_id.clone(),
+            app_id: app.registration.app.id.clone(),
+            function_id: function.id.clone(),
+        };
+        let mut policy = self.policy()?;
+        match self
+            .state
+            .store
+            .persistent_permission(&key.agent_id, &key.app_id, &key.function_id)
+        {
+            Ok(Some(true)) if function.allowed_consent.contains(&ConsentScope::Always) => {
+                return Ok(());
+            }
+            Ok(Some(true)) => {}
+            Ok(Some(false)) => {
+                self.state.store.audit(
+                    request_id,
+                    &peer.credential_id,
+                    &app.registration.app.id,
+                    &function.id,
+                    AuditOutcome::PermissionDenied,
+                );
+                return Err(BrokerError::new(
+                    "permission_denied",
+                    "The user has denied this function for this agent",
+                ));
+            }
+            Ok(None) => {}
+            Err(_) => {
+                return Err(BrokerError::new(
+                    "policy_unavailable",
+                    "Permission state could not be read",
+                ));
+            }
+        }
+
+        // A once grant authorizes exactly the call the user was asked about; a
+        // session grant is function-wide except for destructive functions.
+        let session_key = SessionPermissionKey {
+            permission: key,
+            session_id,
+            arguments: (function.risk == crate::protocol::FunctionRisk::Destructive)
+                .then(|| digest.to_owned()),
+        };
+        if function.allowed_consent.contains(&ConsentScope::Session)
+            && policy.sessions.contains(&session_key)
+        {
+            return Ok(());
+        }
+        let once_key = SessionPermissionKey {
+            arguments: Some(digest.to_owned()),
+            ..session_key
+        };
+        if function.allowed_consent.contains(&ConsentScope::Once)
+            && let Some(remaining) = policy.once.get_mut(&once_key)
+        {
+            if consume_once {
+                *remaining = remaining.saturating_sub(1);
+            }
+            if *remaining == 0 {
+                policy.once.remove(&once_key);
+            }
+            return Ok(());
+        }
+
+        // The same call, just declined, does not reopen the prompt.
+        let now = now_unix_ms();
+        policy.declined.retain(|_, until| *until > now);
+        if policy.declined.contains_key(&once_key) {
+            self.state.store.audit(
+                request_id,
+                &peer.credential_id,
+                &app.registration.app.id,
+                &function.id,
+                AuditOutcome::PermissionDenied,
+            );
+            return Err(BrokerError::new(
+                "permission_denied",
+                "The user declined this request; ask again later or with other arguments",
+            ));
+        }
+
+        // A retry with other arguments supersedes the earlier request, so an
+        // approval never covers arguments other than the ones it was asked for.
+        let mut existing = None;
+        policy.pending.retain(|_, pending| {
+            if pending.agent_id != peer.credential_id
+                || pending.session_id != session_id
+                || pending.app_id != app.registration.app.id
+                || pending.function_id != function.id
+            {
+                return true;
+            }
+            let same = pending.arguments_sha256.as_deref() == Some(digest);
+            if same {
+                existing = Some(pending.request_id);
+            }
+            same
+        });
+        let request_id = existing.unwrap_or_else(Uuid::new_v4);
+        if existing.is_none() {
+            if policy.pending.len() >= MAX_PENDING_CONSENT {
+                return Err(BrokerError::new(
+                    "broker_busy",
+                    "Too many pending consent requests",
+                ));
+            }
+            policy.pending.insert(
+                request_id,
+                PendingConsent {
+                    request_id,
+                    agent_id: peer.credential_id.clone(),
+                    agent_name: peer.display_name.clone(),
+                    session_id,
+                    app_id: app.registration.app.id.clone(),
+                    app_name: app.enrolled_name.clone(),
+                    function_id: function.id.clone(),
+                    function_title: function.title.clone(),
+                    function_description: function.description.clone(),
+                    risk: function.risk,
+                    allowed_consent: function.allowed_consent.clone(),
+                    created_unix_ms: now_unix_ms(),
+                    arguments_sha256: Some(digest.to_owned()),
+                    arguments_preview: preview,
+                },
+            );
+        }
+        self.state.store.audit(
+            request_id,
+            &peer.credential_id,
+            &app.registration.app.id,
+            &function.id,
+            AuditOutcome::PermissionRequired,
+        );
+        Err(BrokerError::new(
+            "permission_required",
+            "User approval is required. Approve the pending request, then retry the call.",
+        )
+        .detail("request_id", request_id.to_string())
+        .detail("risk", json!(function.risk))
+        .detail("allowed_consent", json!(function.allowed_consent)))
+    }
+
+    pub(super) fn check_rate_limit(&self, agent_id: &str) -> Result<(), BrokerError> {
+        const WINDOW_MS: u64 = 60_000;
+        const MAX_INVOCATIONS_PER_WINDOW: usize = 60;
+
+        let now = now_unix_ms();
+        let mut policy = self.policy()?;
+        let times = policy
+            .invocation_times
+            .entry(agent_id.to_owned())
+            .or_default();
+        while times
+            .front()
+            .is_some_and(|time| now.saturating_sub(*time) >= WINDOW_MS)
+        {
+            times.pop_front();
+        }
+        if times.len() >= MAX_INVOCATIONS_PER_WINDOW {
+            return Err(BrokerError::new(
+                "rate_limited",
+                "This agent has reached the invocation rate limit; retry later",
+            ));
+        }
+        times.push_back(now);
+        Ok(())
+    }
+}

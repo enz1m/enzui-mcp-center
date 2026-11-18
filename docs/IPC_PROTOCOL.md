@@ -1,0 +1,189 @@
+# Broker IPC protocol
+
+## Transport
+
+- Unix stream socket: `$XDG_RUNTIME_DIR/enzui/center.sock` by default.
+- Runtime directory mode: 0700. Socket mode: 0600.
+- Both peers check `SO_PEERCRED` and accept only their effective UID.
+- Every message is `u32` big-endian byte length followed by one UTF-8 JSON value.
+- A frame must contain 1 through 1,048,576 bytes.
+- Unknown fields are rejected on security-sensitive envelopes.
+
+This is intentionally not MCP. MCP remains between a harness and
+`enzui-mcp`; the internal protocol can enforce Linux-local identity, app
+lifecycle, and strict bounds without exposing those details as model tools.
+
+## Authentication
+
+1. The daemon sends `Challenge { version: 2, nonce }` with a fresh 32-byte nonce
+   encoded as 64 lowercase hexadecimal ASCII characters.
+2. The peer generates its own independent random 32-byte nonce and sends
+   `Authenticate { version: 2, role, credential_id, client_nonce, proof }`.
+3. The daemon loads that non-revoked role-specific credential and verifies:
+
+```text
+HMAC-SHA256(
+  credential_secret,
+   "enzui-center-v2" || NUL || u32be(2) ||
+   LP(direction) || LP(nonce) || LP(client_nonce) || LP(role) ||
+   LP(credential_id) || u32be(peer_uid)
+)
+```
+
+`LP(text)` is the UTF-8 byte count as u32 big-endian followed by the UTF-8 bytes.
+Nonces are hashed in their lowercase hex text representation, not decoded bytes.
+`direction` is `client` for the Authenticate proof and `broker` for the reply.
+`role` is `agent`, `app`, or `control`. Proofs are lowercase hex HMAC-SHA256.
+
+4. The daemon sends `{"status":"accepted","display_name":"...","proof":"..."}`
+   with the broker-direction proof over the same transcript, or closes.
+5. The client verifies this proof before sending registration or other payloads.
+   A bare acceptance, reflected client proof, or replay with another client nonce
+   is rejected. Authentication has a five-second total time budget.
+
+The proof prevents replay and binds role, credential, protocol version, and
+Unix UID. The credential file is a capability and must be isolated from other
+same-UID processes by the app/harness sandbox where adversarial isolation is
+required.
+
+Credential files remain version **1**, independently of wire version 2:
+
+```json
+{"version":1,"kind":"app","id":"org.enzui.Example","display_name":"Example","secret":"64 lowercase hex characters"}
+```
+
+The secret is decoded to 32 bytes before HMAC. Files must be regular, user-owned,
+not symlinks, and inaccessible to group/others. Enrollment creates mode 0600 files.
+
+Golden vector (independently computed with Python `hmac` / `hashlib.sha256`):
+secret = 32 bytes of `07`, server nonce = `00` repeated 32 times, client nonce =
+`11` repeated 32 times, role = `app`, ID = `org.enzui.Example`, UID = 1000.
+
+- Client proof: `c651a6fe86746ef8a6c5cfc6e00be3e8f73956bb6cb05142884f1126eef0733f`
+- Broker proof: `4f348f83c29d613455301ca64541e96c8783a1d2d55b792ff8f2890473f07511`
+
+## Agent Connections
+
+An authenticated agent connection carries one `AgentRequest` and one
+`AgentResponse`, then closes. `enzui-mcp` keeps one random session UUID for its
+process lifetime and includes it in every request. This makes a session consent
+grant specific to one enrolled credential and one adapter process.
+
+Operations are list apps, list functions, inspect function, invoke, and internal
+cancel invocation / end session. Internal operations are not additional MCP tools.
+`{"operation":"end_session"}` clears that enrolled agent/session's pending
+consent and ephemeral grants and cancels its active invocations. The adapter
+sends it on normal EOF, SIGINT or SIGTERM shutdown; abrupt termination cannot
+guarantee delivery. Persistent permissions are unaffected.
+Transport EOF cancels active request tokens before the SDK drains responses, so
+app work is not left running during that grace period. All MCP output, including
+SDK Invalid Request replies, has a five-second write-through-flush deadline.
+
+The agent cancels using its request UUID on a second authenticated connection
+when MCP sends `notifications/cancelled`. The broker checks both enrolled agent
+and session ownership. Each app invocation has a separate broker-generated UUID:
+reusing a request ID after completion cannot make late app events affect a new
+call. Duplicate live request IDs are rejected, never overwritten.
+
+## App Connections
+
+An app connection is long-lived. Its first post-authentication message must be
+one registration whose app ID exactly matches the credential ID. Duplicate
+live instances are rejected in V2.
+
+The daemon can then send `Invoke` and `Cancel`. The app returns accepted,
+progress, completed, failed, or cancelled events. Only terminal events complete
+the broker request. Invocation UUIDs are bound to the registered app connection.
+
+Registration limits:
+
+- 256 functions per app.
+- 128 KiB per input/output schema.
+- Object-root JSON Schema for input and output; actual arguments/results must
+  also be objects, even in older drafts where `$ref` ignores sibling `type`.
+- 512 KiB hard maximum result; 64 KiB descriptor default.
+- IDs contain only ASCII letters, digits, `.`, `_`, and `-`, up to 128 bytes.
+- Titles and descriptions are bounded.
+
+The broker compiles schemas at registration and validates arguments and terminal
+results on every call. The supported reference profile is **acyclic local JSON
+Pointers**, with bounded expanded size/depth and a linear regex engine. External,
+dynamic/recursive, URI-percent-escaped and named-anchor references are unsupported
+(JSON Pointer `~0`/`~1` escapes are supported). A root `$id` is
+allowed, but nested schema resource identifiers (`$id` or legacy `id`) are not:
+they would change the namespace used by the root-pointer complexity check.
+Ordinary properties named `id` and data defaults remain supported.
+
+The daemon admits at most 64 apps and 48 concurrent invocations within 128
+connections, retaining headroom for discovery, control and cancellation. The
+stdio adapter admits at most 32 concurrent broker calls. Queue saturation fails
+closed rather than consuming one-shot consent while waiting for an app queue.
+A call whose invocation message would exceed the 1 MiB frame once the broker adds
+its envelope fails with `invalid_input` before consent is consumed; a message the
+app connection still cannot encode fails only that invocation, not the connection.
+
+## Control Connections
+
+Control uses a separate credential created by `enzui-center init`. One
+authenticated connection carries one request for pending consent, decisions,
+credential metadata, persistent permissions, revocation, or activity history.
+
+A consent dialog should wait rather than poll: `{"operation":"wait_pending",
+"since":<version or null>,"timeout_ms":<n>}` answers `pending_version` with the
+current requests and a `version` as soon as the pending set differs from
+`since`, otherwise when the set changes, a consent expires, or the timeout passes
+(at most 30 s). Pass the returned `version` back as `since`. `list_pending`
+remains for one-off reads. Each pending request carries `arguments_sha256`, the
+digest of the arguments a `once` approval (and a `session` approval of a
+`destructive` function) is bound to, and `arguments_preview`: those arguments as
+pretty JSON (absent for an empty object), cut at 4000 characters with a trailing
+`…`, so the consent prompt can show what is being allowed. Only the control role
+receives pending requests; the audit log still never stores arguments.
+A `deny` decision is remembered briefly: the same agent session retrying the same
+function with the same arguments within 60 s gets `permission_denied` instead of a
+new prompt; other arguments, other sessions and later retries are asked as usual.
+
+`list_audit` is newest-first and accepts a 1..=100 limit, an exclusive event-ID
+cursor, and exact agent/app/function/outcome filters. Rows contain a request UUID,
+timestamp, IDs, optional enrolled display names, and an outcome enum. They never
+contain arguments, results, response/error text, schemas, client metadata, or
+secrets. `clear_audit` deletes all rows or rows older than a supplied timestamp.
+The 30-day/10,000-row retention policy applies only to audit data; persistent
+permissions, credentials, and current contract digests have no age expiry.
+
+Settings and other trusted presenters use this authenticated control interface.
+See [Activity History](ACTIVITY_HISTORY.md) for the query and retention contract.
+
+## Compatibility
+
+The broker accepts authenticated wire versions 2 and 3. Both use existing
+version-1 credential files. Applications connect through the framework's
+authenticated center connector.
+
+## Version 3 commit reports
+
+The initial challenge advertises version 2. To opt into commit reports, send
+`Authenticate.version = 3` and use the `enzui-center-v3` domain followed by NUL
+and `u32be(3)` in the proof transcript. The broker acceptance includes
+`wire_version: 3` and the ordered capabilities `app_commit_reports_v1` and
+`agent_commit_report_history_v1`. The broker proof appends each capability as
+a length-prefixed string after the UID, without an extra count field.
+
+A v3 client may retry v2 once if a legacy broker closes without sending any
+acceptance bytes. The retry must remain within the original five-second
+authentication budget. Partial frames and invalid proofs fail authentication.
+
+An eligible v3 invocation can send an app commit report using the invocation
+ID from the broker. Only the original app connection may report it. The
+broker retains up to 1,024 active and recently ended identities. A report can
+arrive for up to ten minutes after an invocation ends.
+
+The broker acknowledges reports with one of `persisted`, `already_persisted`,
+`unknown_invocation`, `expired`, `refused`, or `storage_unavailable`. A
+report records the app's assertion of a side effect and leaves the original
+invocation result intact. Side effects may require separate confirmation.
+
+The control role can read all reports. Each agent can query only its own
+reports using `commit_reports` on `enzui_apps`, with a page size of 1 through
+100. This parameter is mutually exclusive with app discovery parameters. The
+wire message types are in [commit_reports.rs](../src/commit_reports.rs).

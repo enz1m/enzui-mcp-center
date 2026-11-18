@@ -1,0 +1,22 @@
+[Unit]
+Description=enzUI per-user agent capability broker
+ConditionUser=!@system
+PartOf=enzui-session.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/enzui-center --sandbox-filesystem run
+Restart=on-failure
+RestartSec=2
+UMask=0077
+LimitCORE=0
+RuntimeDirectory=enzui
+RuntimeDirectoryMode=0700
+StateDirectory=enzui
+StateDirectoryMode=0700
+Environment=XDG_STATE_HOME=%S
+NoNewPrivileges=true
+# The broker requires Landlock ABI 3 for filesystem confinement.
+
+[Install]
+WantedBy=default.target
