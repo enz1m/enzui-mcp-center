@@ -12,15 +12,33 @@ pub const SOCKET_NAME: &str = "center.sock";
 
 /// Resolves the per-user broker runtime directory.
 ///
+/// Without XDG_RUNTIME_DIR, as when an MCP client starts its servers with a
+/// reduced environment, the login's runtime directory `/run/user/UID` is used
+/// when it is a directory this user owns and nobody else can enter.
+///
 /// # Errors
-/// Rejects a missing or non-absolute XDG_RUNTIME_DIR.
+/// Rejects a missing or non-absolute runtime root.
 pub fn runtime_dir() -> Result<PathBuf> {
-    let root = env::var_os("XDG_RUNTIME_DIR").context("XDG_RUNTIME_DIR is not set")?;
-    let root = PathBuf::from(root);
+    let root = match env::var_os("XDG_RUNTIME_DIR") {
+        Some(root) => PathBuf::from(root),
+        None => login_runtime_dir(Path::new("/run/user")).context(
+            "XDG_RUNTIME_DIR is not set and /run/user/UID is not this user's private directory",
+        )?,
+    };
     if !root.is_absolute() {
         bail!("XDG_RUNTIME_DIR must be absolute");
     }
     Ok(root.join(RUNTIME_SUBDIR))
+}
+
+fn login_runtime_dir(base: &Path) -> Option<PathBuf> {
+    use std::os::unix::fs::MetadataExt;
+    let root = base.join(nix::unistd::Uid::effective().as_raw().to_string());
+    let metadata = std::fs::symlink_metadata(&root).ok()?;
+    (metadata.is_dir()
+        && metadata.uid() == nix::unistd::Uid::effective().as_raw()
+        && metadata.mode() & 0o077 == 0)
+        .then_some(root)
 }
 
 /// Resolves the broker listener path.
@@ -130,6 +148,26 @@ pub fn validate_socket(path: &Path) -> Result<()> {
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn login_runtime_directory_must_be_private_and_owned() {
+        let base = tempfile::tempdir().unwrap();
+        assert_eq!(login_runtime_dir(base.path()), None);
+        let own = base
+            .path()
+            .join(nix::unistd::Uid::effective().as_raw().to_string());
+        std::fs::create_dir(&own).unwrap();
+        std::fs::set_permissions(&own, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(login_runtime_dir(base.path()), None);
+        std::fs::set_permissions(&own, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(login_runtime_dir(base.path()), Some(own.clone()));
+        let elsewhere = base.path().join("elsewhere");
+        std::fs::create_dir(&elsewhere).unwrap();
+        std::fs::set_permissions(&elsewhere, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::remove_dir(&own).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &own).unwrap();
+        assert_eq!(login_runtime_dir(base.path()), None);
+    }
 
     #[test]
     fn private_directory_does_not_follow_symlink_or_chmod_existing_public_directory() {
