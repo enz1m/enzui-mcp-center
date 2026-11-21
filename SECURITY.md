@@ -31,7 +31,7 @@ invalidates previously authenticated connections, not just future handshakes.
 
 Limits include 128 live connections, 64 connected apps, 48 concurrent invocations,
 256 functions per app, 128 pending consent requests, 4096 grants of each ephemeral
-kind, 1024 enrolled credentials/permission records, and 60 invocation attempts per
+kind, 1024 enrolled credentials/permission records, and 200 invocation attempts per
 credential per minute. Schemas use a bounded acyclic local-reference profile with
 linear-time regex matching. External references are not fetched. Audit retention
 is 30 days and at most 10,000 rows, applied during operation as well as startup;

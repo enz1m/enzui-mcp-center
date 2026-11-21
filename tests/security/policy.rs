@@ -142,7 +142,7 @@ async fn malformed_and_denied_requests_do_not_bypass_the_broker_rate_limit() {
             .code,
         "schema_validation_failed"
     );
-    for _ in 0..59 {
+    for _ in 0..199 {
         assert_eq!(
             f.request(&f.agent, f.session, invoke())
                 .await

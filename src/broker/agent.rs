@@ -754,7 +754,8 @@ impl Broker {
 
     pub(super) fn check_rate_limit(&self, agent_id: &str) -> Result<(), BrokerError> {
         const WINDOW_MS: u64 = 60_000;
-        const MAX_INVOCATIONS_PER_WINDOW: usize = 60;
+        // A browsing agent reads, clicks and reads again: several calls a step.
+        const MAX_INVOCATIONS_PER_WINDOW: usize = 200;
 
         let now = now_unix_ms();
         let mut policy = self.policy()?;
