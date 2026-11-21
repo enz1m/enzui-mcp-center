@@ -85,6 +85,11 @@ and session ownership. Each app invocation has a separate broker-generated UUID:
 reusing a request ID after completion cannot make late app events affect a new
 call. Duplicate live request IDs are rejected, never overwritten.
 
+When an `enzui_call` result contains a supported `mime_type` and matching
+base64 image `data`, the adapter returns an MCP image block alongside the text.
+It omits the image bytes from the text copy and preserves them in structured
+content. The function still declares its output schema and `max_result_bytes`.
+
 ## App Connections
 
 An app connection is long-lived. Its first post-authentication message must be
