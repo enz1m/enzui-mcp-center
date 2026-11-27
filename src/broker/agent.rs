@@ -645,6 +645,17 @@ impl Broker {
             }
         }
 
+        if peer.credential_id == "dev.enzui.Assistant"
+            && key.app_id == "dev.enzui.Settings"
+            && function.risk == crate::protocol::FunctionRisk::ReadOnly
+            && matches!(
+                function.id.as_str(),
+                "settings.search" | "settings.read" | "desktop.status" | "desktop.downloads"
+            )
+        {
+            return Ok(());
+        }
+
         // A once grant authorizes exactly the call the user was asked about; a
         // session grant is function-wide except for destructive functions.
         let session_key = SessionPermissionKey {

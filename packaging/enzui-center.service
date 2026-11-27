@@ -5,7 +5,7 @@ PartOf=enzui-session.target
 
 [Service]
 Type=simple
-ExecStart=/usr/bin/enzui-center --sandbox-filesystem run
+ExecStart=/usr/bin/enzui-center --sandbox-filesystem run --with-desktop-assistant
 Restart=on-failure
 RestartSec=2
 UMask=0077

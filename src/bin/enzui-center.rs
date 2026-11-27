@@ -8,8 +8,8 @@ use enzui_mcp_center::config;
 use enzui_mcp_center::crypto::make_credential;
 use enzui_mcp_center::framing::{read_frame, write_frame};
 use enzui_mcp_center::protocol::{
-    AuditOutcome, ConsentDecision, ControlPayload, ControlRequest, ControlResponse, CredentialKind,
-    DEFAULT_AUDIT_PAGE_SIZE, WireRole,
+    AuditOutcome, CREDENTIAL_VERSION, ConsentDecision, ControlPayload, ControlRequest,
+    ControlResponse, CredentialFile, CredentialKind, DEFAULT_AUDIT_PAGE_SIZE, WireRole,
 };
 use enzui_mcp_center::store::{Store, read_credential, write_credential};
 use enzui_mcp_center::{Broker, BrokerConfig};
@@ -17,6 +17,7 @@ use tracing_subscriber::EnvFilter;
 use uuid::Uuid;
 
 const CONTROL_ID: &str = "control";
+const ASSISTANT_ID: &str = "dev.enzui.Assistant";
 
 #[derive(Debug, Parser)]
 #[command(version, about = "Per-user enzUI agent capability broker")]
@@ -70,7 +71,11 @@ enum Command {
     /// Initialize state and create the local control credential.
     Init,
     /// Run the broker daemon in the foreground.
-    Run,
+    Run {
+        /// Provision the built-in enzimOS Assistant identity in the broker state directory.
+        #[arg(long)]
+        with_desktop_assistant: bool,
+    },
     /// Create a separately revocable app or agent credential.
     Enroll {
         #[arg(value_enum)]
@@ -204,7 +209,7 @@ impl From<CliDecision> for ConsentDecision {
 
 fn main() -> Result<()> {
     let arguments = Arguments::parse();
-    if arguments.sandbox_filesystem && matches!(arguments.command, Command::Run) {
+    if arguments.sandbox_filesystem && matches!(arguments.command, Command::Run { .. }) {
         let database = arguments
             .database
             .clone()
@@ -259,7 +264,9 @@ async fn run(arguments: Arguments) -> Result<()> {
             initialize_control(&store, &control_path)?;
             println!("initialized {}", database.display());
         }
-        Command::Run => {
+        Command::Run {
+            with_desktop_assistant,
+        } => {
             tracing_subscriber::fmt()
                 .with_env_filter(
                     EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
@@ -268,6 +275,12 @@ async fn run(arguments: Arguments) -> Result<()> {
                 .init();
             let store = Store::open(&database)?;
             initialize_control(&store, &control_path)?;
+            if with_desktop_assistant
+                && let Err(error) =
+                    initialize_assistant(&store, config::parent_directory(&database)?)
+            {
+                tracing::warn!(%error, "built-in Assistant credential unavailable");
+            }
             drop(store);
             Broker::new(BrokerConfig {
                 socket_path: socket()?,
@@ -431,6 +444,49 @@ fn initialize_control(store: &Store, path: &Path) -> Result<()> {
     Ok(())
 }
 
+fn initialize_assistant(store: &Store, state_dir: &Path) -> Result<()> {
+    if store.credential(ASSISTANT_ID, WireRole::Agent)?.is_none() {
+        store.enroll_if_new(&make_credential(
+            CredentialKind::Agent,
+            ASSISTANT_ID,
+            "Assistant",
+        ))?;
+    }
+    let Some(stored) = store.credential(ASSISTANT_ID, WireRole::Agent)? else {
+        return Ok(());
+    };
+    let agents = state_dir.join("agents");
+    config::ensure_private_dir(&agents)?;
+    let path = agents.join("dev.enzui.Assistant.credential.json");
+    match std::fs::symlink_metadata(&path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            let credential = CredentialFile {
+                version: CREDENTIAL_VERSION,
+                kind: CredentialKind::Agent,
+                id: stored.id,
+                display_name: stored.display_name,
+                secret: hex::encode(&stored.secret),
+            };
+            if let Err(error) = write_credential(&path, &credential)
+                && error
+                    .downcast_ref::<std::io::Error>()
+                    .map(std::io::Error::kind)
+                    != Some(std::io::ErrorKind::AlreadyExists)
+            {
+                return Err(error);
+            }
+        }
+        status => {
+            status?;
+        }
+    }
+    let file = read_credential(&path, CredentialKind::Agent)?;
+    if file.id != ASSISTANT_ID || file.secret_bytes()? != stored.secret {
+        bail!("built-in Assistant credential does not match the enrolled identity");
+    }
+    Ok(())
+}
+
 async fn control_request(
     socket: &Path,
     credential_path: &Path,
@@ -448,4 +504,39 @@ async fn control_request(
         anyhow::anyhow!("{}: {}", error.code, error.message)
             .context("broker rejected control request")
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn assistant_bootstrap_recovers_the_active_enrollment_without_reviving_revoked_identity()
+    -> Result<()> {
+        let dir = tempfile::Builder::new()
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir()?;
+        let store = Store::open(&dir.path().join("center.db"))?;
+        let path = dir
+            .path()
+            .join("agents/dev.enzui.Assistant.credential.json");
+
+        initialize_assistant(&store, dir.path())?;
+        let expected = read_credential(&path, CredentialKind::Agent)?;
+        assert_eq!(path.metadata()?.permissions().mode() & 0o777, 0o600);
+        initialize_assistant(&store, dir.path())?;
+        assert_eq!(read_credential(&path, CredentialKind::Agent)?, expected);
+
+        std::fs::remove_file(&path)?;
+        initialize_assistant(&store, dir.path())?;
+        assert_eq!(read_credential(&path, CredentialKind::Agent)?, expected);
+
+        assert!(store.revoke_credential(ASSISTANT_ID)?);
+        std::fs::remove_file(&path)?;
+        initialize_assistant(&store, dir.path())?;
+        assert!(!path.try_exists()?);
+        assert!(store.credential(ASSISTANT_ID, WireRole::Agent)?.is_none());
+        Ok(())
+    }
 }

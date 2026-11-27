@@ -222,6 +222,25 @@ impl Store {
     /// # Errors
     /// Rejects invalid credential fields and database failures.
     pub fn enroll(&self, credential: &CredentialFile) -> Result<()> {
+        if !self.write_enrollment(credential, true)? {
+            bail!("an active credential already uses this ID");
+        }
+        Ok(())
+    }
+
+    /// Enrolls a previously unseen identity, preserving active and revoked records.
+    ///
+    /// # Errors
+    /// Rejects invalid credentials and database failures.
+    pub fn enroll_if_new(&self, credential: &CredentialFile) -> Result<bool> {
+        self.write_enrollment(credential, false)
+    }
+
+    fn write_enrollment(
+        &self,
+        credential: &CredentialFile,
+        allow_reenrollment: bool,
+    ) -> Result<bool> {
         validate_credential(credential)?;
         let secret = credential
             .secret_bytes()
@@ -242,19 +261,17 @@ impl Store {
              VALUES (?1, ?2, ?3, ?4, 0, ?5)
              ON CONFLICT(id) DO UPDATE SET secret=excluded.secret, display_name=excluded.display_name,
                  revoked=0, created_unix_ms=excluded.created_unix_ms
-             WHERE credentials.revoked=1 AND credentials.kind=excluded.kind",
+             WHERE ?6 AND credentials.revoked=1 AND credentials.kind=excluded.kind",
             params![
                 credential.id,
                 kind_name(credential.kind),
                 credential.display_name,
                 secret,
-                now_unix_ms()
+                now_unix_ms(),
+                allow_reenrollment
             ],
         )?;
-        if changed == 0 {
-            bail!("an active credential already uses this ID");
-        }
-        Ok(())
+        Ok(changed != 0)
     }
 
     /// Loads an active credential admitted for the requested connection role.

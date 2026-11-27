@@ -12,7 +12,7 @@ Report vulnerabilities privately to the repository owner. Do not include real in
 
 ## Invariants
 
-- Unknown permission is denial, never implicit allow.
+- Missing consent denies calls outside the enrolled Assistant’s built-in desktop reads.
 - Authorization is checked for every invocation and keyed by enrolled credential ID.
 - Arguments, results, response/error text, schemas, client metadata, and secrets are
   not logged or placed in audit rows.
@@ -54,6 +54,6 @@ immediately cancels live requests rather than waiting through SDK response drain
 Normal EOF/SIGINT/SIGTERM ends the adapter session in the broker; abrupt process
 death can leave unreachable ephemeral grants until app disconnect/broker restart.
 
-Permission approval is function-level, not argument-level. Cancellation is
-cooperative and cannot roll back effects; a timeout is not proof that an effect
+One-time approvals bind the exact arguments. Desktop mutations in Settings
+declare one-time approval only. Cancellation is cooperative and cannot roll back effects, and a timeout is not proof that an effect
 did not happen. Apps must honor deadlines and implement idempotency where needed.

@@ -34,6 +34,11 @@ session. Framework compatibility is described in
 binaries does not install or enable the service. Do not bake app credentials,
 agent credentials or a private broker database into a package.
 
+The packaged user service provisions `dev.enzui.Assistant` as
+`agents/dev.enzui.Assistant.credential.json` beside the broker database. It
+publishes the active enrollment from the database at startup when the file is
+missing and respects previous revocation.
+
 ## Enroll an agent or app
 
 Each harness installation needs a distinct credential, stored outside directories
