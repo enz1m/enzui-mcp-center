@@ -185,6 +185,7 @@ fn invoke_operation() -> AgentOperation {
         arguments: json!({ "limit": 10 }),
         idempotency_key: None,
         timeout_ms: 5000,
+        expected_manifest: None,
     }
 }
 

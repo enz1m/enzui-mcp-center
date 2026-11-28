@@ -105,31 +105,48 @@ async fn offline_discovery_consent_drift_removal_and_reinstall() {
     .await
     .unwrap();
     assert!(matches!(apps, AgentPayload::Apps { apps, .. } if apps.len()==1));
-    assert!(matches!(
-        request(
-            &socket,
-            &agent,
-            AgentOperation::InspectFunction {
-                app_id: "org.enzui.Lifecycle".into(),
-                function_id: "read".into()
-            }
-        )
-        .await
-        .unwrap(),
-        AgentPayload::Function { .. }
-    ));
-    // No unit is installed. Unauthorized cold calls must still report consent, never activation failure.
-    let call = AgentOperation::Invoke {
+    let AgentPayload::Function {
+        manifest: inspected,
+        ..
+    } = request(
+        &socket,
+        &agent,
+        AgentOperation::InspectFunction {
+            app_id: "org.enzui.Lifecycle".into(),
+            function_id: "read".into(),
+        },
+    )
+    .await
+    .unwrap()
+    else {
+        panic!("expected the inspected function");
+    };
+    let call = |digest| AgentOperation::Invoke {
         app_id: "org.enzui.Lifecycle".into(),
         function_id: "read".into(),
         arguments: json!({}),
         idempotency_key: None,
         timeout_ms: 1000,
+        expected_manifest: Some(digest),
     };
     assert_eq!(
-        request(&socket, &agent, call).await.unwrap_err().code,
+        request(&socket, &agent, call(inspected.clone()))
+            .await
+            .unwrap_err()
+            .code,
         "permission_required"
     );
+    let mut changed = registration();
+    changed.functions[0].description = "A revised description".into();
+    write_manifest(&manifest, changed);
+    assert_eq!(
+        request(&socket, &agent, call(inspected))
+            .await
+            .unwrap_err()
+            .code,
+        "manifest_changed"
+    );
+    write_manifest(&manifest, registration());
     let mut wrong = registration();
     wrong.functions[0].description = "Drift".into();
     assert!(

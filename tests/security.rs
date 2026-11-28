@@ -248,6 +248,7 @@ fn invoke() -> AgentOperation {
         arguments: json!({"value":"hello"}),
         idempotency_key: None,
         timeout_ms: 1000,
+        expected_manifest: None,
     }
 }
 

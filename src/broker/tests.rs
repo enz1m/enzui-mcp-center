@@ -353,6 +353,7 @@ async fn full_commit_ledger_refuses_before_once_consumption_or_dispatch() {
             json!({"limit":1}),
             None,
             1000,
+            None,
         )
         .await
         .unwrap_err();
@@ -654,6 +655,7 @@ async fn oversized_app_message_is_refused_before_consuming_consent() {
             arguments.clone(),
             None,
             1000,
+            None,
         )
         .await
         .unwrap_err();

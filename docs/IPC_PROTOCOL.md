@@ -110,6 +110,11 @@ Registration limits:
 - IDs contain only ASCII letters, digits, `.`, `_`, and `-`, up to 128 bytes.
 - Titles and descriptions are bounded.
 
+App discovery includes the installed-manifest and connected-bridge status.
+Function inspection returns the manifest fingerprint. An invocation may pass
+it as `expected_manifest` to require the inspected registration through
+activation and dispatch. A mismatch returns `manifest_changed`.
+
 The broker compiles schemas at registration and validates arguments and terminal
 results on every call. The supported reference profile is **acyclic local JSON
 Pointers**, with bounded expanded size/depth and a linear regex engine. External,

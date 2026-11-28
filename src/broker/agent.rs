@@ -101,7 +101,15 @@ impl Broker {
                 arguments,
                 idempotency_key,
                 timeout_ms,
+                expected_manifest,
             } => {
+                if let Some(expected) = &expected_manifest {
+                    let apps = self.catalog_apps().await;
+                    let app = apps.get(&app_id).ok_or_else(manifest_changed)?;
+                    if manifest_digest(app) != *expected {
+                        return Err(manifest_changed());
+                    }
+                }
                 self.invoke(
                     request_id,
                     peer,
@@ -111,6 +119,7 @@ impl Broker {
                     arguments,
                     idempotency_key,
                     timeout_ms,
+                    expected_manifest.as_deref(),
                 )
                 .await
             }
@@ -127,6 +136,7 @@ impl Broker {
         limit: u16,
     ) -> Result<AgentPayload, BrokerError> {
         let apps = self.catalog_apps().await;
+        let installed = self.installed_apps();
         let query = query.unwrap_or_default().to_lowercase();
         let mut matches = apps
             .values()
@@ -147,6 +157,10 @@ impl Broker {
                 name: app.registration.app.name.clone(),
                 description: app.registration.app.description.clone(),
                 function_count: app.registration.functions.len(),
+                installed: installed
+                    .as_ref()
+                    .is_some_and(|apps| apps.get(&app.registration.app.id).is_some()),
+                running: !app.connection_id.is_nil(),
             })
             .collect::<Vec<_>>();
         let limit = normalized_limit(limit);
@@ -212,6 +226,7 @@ impl Broker {
         Ok(AgentPayload::Function {
             app_id: app_id.to_owned(),
             function,
+            manifest: manifest_digest(app),
         })
     }
 
@@ -229,6 +244,7 @@ impl Broker {
         arguments: Value,
         idempotency_key: Option<String>,
         timeout_ms: u64,
+        expected_manifest: Option<&str>,
     ) -> Result<AgentPayload, BrokerError> {
         if !(1..=120_000).contains(&timeout_ms)
             || idempotency_key
@@ -266,6 +282,9 @@ impl Broker {
         let app = apps.get(app_id).cloned().ok_or_else(|| {
             BrokerError::new("app_unavailable", "The requested app is not running")
         })?;
+        if expected_manifest.is_some_and(|expected| manifest_digest(&app) != expected) {
+            return Err(manifest_changed());
+        }
         let descriptor = function(&app, function_id)?;
         self.review_policy(descriptor)?;
         let (input_validator, output_validator) = &app.validators[function_id];
@@ -789,4 +808,15 @@ impl Broker {
         times.push_back(now);
         Ok(())
     }
+}
+
+fn manifest_digest(app: &RegisteredApp) -> String {
+    arguments_digest(&json!(app.registration.as_ref()))
+}
+
+fn manifest_changed() -> BrokerError {
+    BrokerError::new(
+        "manifest_changed",
+        "The app's function catalog changed. Inspect it again.",
+    )
 }

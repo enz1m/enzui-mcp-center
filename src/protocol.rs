@@ -351,6 +351,8 @@ pub enum AgentOperation {
         arguments: Value,
         idempotency_key: Option<String>,
         timeout_ms: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_manifest: Option<String>,
     },
     CancelInvocation {
         invocation_id: Uuid,
@@ -388,6 +390,7 @@ pub enum AgentPayload {
     Function {
         app_id: String,
         function: FunctionDescriptor,
+        manifest: String,
     },
     Invocation {
         app_id: String,
@@ -411,6 +414,8 @@ pub struct AppSummary {
     pub name: String,
     pub description: String,
     pub function_count: usize,
+    pub installed: bool,
+    pub running: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]

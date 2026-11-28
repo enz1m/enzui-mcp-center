@@ -145,6 +145,7 @@ pub struct FunctionParams {
 pub struct FunctionOutput {
     pub app_id: String,
     pub function: FunctionDescriptor,
+    pub manifest: String,
 }
 
 #[derive(Debug, Deserialize, JsonSchema, Serialize)]
@@ -163,6 +164,8 @@ pub struct CallParams {
     pub arguments: Value,
     /// Optional key used by the app to deduplicate side effects.
     pub idempotency_key: Option<String>,
+    /// Manifest fingerprint returned by enzui_function.
+    pub expected_manifest: Option<String>,
     /// Deadline in milliseconds, from 1 to 120000. Defaults to 30000.
     #[schemars(range(min = 1, max = 120000))]
     pub timeout_ms: Option<u64>,
@@ -369,12 +372,21 @@ impl EnzuiMcpServer {
                 &context,
             )
             .await?;
-        let AgentPayload::Function { app_id, function } = payload else {
+        let AgentPayload::Function {
+            app_id,
+            function,
+            manifest,
+        } = payload
+        else {
             return Err(ToolFailure::protocol(
                 "broker returned the wrong result type",
             ));
         };
-        Ok(Json(FunctionOutput { app_id, function }))
+        Ok(Json(FunctionOutput {
+            app_id,
+            function,
+            manifest,
+        }))
     }
 
     #[tool(
@@ -414,6 +426,7 @@ impl EnzuiMcpServer {
                     arguments: params.arguments,
                     idempotency_key: params.idempotency_key,
                     timeout_ms,
+                    expected_manifest: params.expected_manifest,
                 },
                 &context,
             )
