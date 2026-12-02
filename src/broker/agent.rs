@@ -275,9 +275,7 @@ impl Broker {
                 "App activation used the call deadline",
             ));
         }
-        // Pin this registration through authorization and enqueueing. Disconnect
-        // or replacement must not clear its grants/contracts and then let a stale
-        // snapshot recreate consent or dispatch work against the old connection.
+        // Pin the registration so disconnect cannot race authorization and recreate cleared grants.
         let apps = self.state.apps.read().await;
         let app = apps.get(app_id).cloned().ok_or_else(|| {
             BrokerError::new("app_unavailable", "The requested app is not running")
@@ -315,8 +313,7 @@ impl Broker {
                 .saturating_add(timeout.as_millis().try_into().unwrap_or(u64::MAX)),
             idempotency_key,
         };
-        // The broker's envelope can push a request that fit the agent frame over
-        // the app frame limit; refuse it before any consent is consumed.
+        // Check the larger app frame before consuming consent.
         let message = BrokerToApp::Invoke { invocation };
         if serde_json::to_vec(&message).is_ok_and(|bytes| bytes.len() > MAX_FRAME_BYTES) {
             return Err(BrokerError::new(
@@ -384,8 +381,7 @@ impl Broker {
                         BrokerError::new("broker_busy", "Commit report identity unavailable")
                     })?;
             }
-            // Admission and queueing share the invocation lock: cancellation
-            // must never reach the app before the Invoke it is cancelling.
+            // Cancel must never reach an app before the Invoke it cancels.
             self.state.store.audit(
                 invocation_id,
                 &peer.credential_id,
@@ -675,8 +671,6 @@ impl Broker {
             return Ok(());
         }
 
-        // A once grant authorizes exactly the call the user was asked about; a
-        // session grant is function-wide except for destructive functions.
         let session_key = SessionPermissionKey {
             permission: key,
             session_id,
@@ -704,7 +698,6 @@ impl Broker {
             return Ok(());
         }
 
-        // The same call, just declined, does not reopen the prompt.
         let now = now_unix_ms();
         policy.declined.retain(|_, until| *until > now);
         if policy.declined.contains_key(&once_key) {
@@ -721,8 +714,7 @@ impl Broker {
             ));
         }
 
-        // A retry with other arguments supersedes the earlier request, so an
-        // approval never covers arguments other than the ones it was asked for.
+        // A consent decision must cover the exact arguments shown to the user.
         let mut existing = None;
         policy.pending.retain(|_, pending| {
             if pending.agent_id != peer.credential_id
@@ -784,7 +776,6 @@ impl Broker {
 
     pub(super) fn check_rate_limit(&self, agent_id: &str) -> Result<(), BrokerError> {
         const WINDOW_MS: u64 = 60_000;
-        // A browsing agent reads, clicks and reads again: several calls a step.
         const MAX_INVOCATIONS_PER_WINDOW: usize = 200;
 
         let now = now_unix_ms();

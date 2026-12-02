@@ -4,7 +4,7 @@
 
 Packages install `/usr/share/enzui/agent-apps/APP_ID.json` plus
 `/usr/lib/systemd/user/enzui-agent-APP_ID.service`. A manifest contains schema 1,
-the exact existing v2 `registration` (app metadata and function descriptors), and
+the v2 `registration` (app metadata and function descriptors), and
 `activation_unit`. Its filename must match the app ID; its unit must be exactly
 `enzui-agent-APP_ID.service`. No shell command, model-supplied arguments or secrets
 belong in a manifest. Package removal removes both files. Catalog discovery starts
@@ -105,14 +105,11 @@ the exact draft revision; they are not authorization secrets an agent may submit
 App/window presentation uses the normal trusted shell activation path, rather than
 an unrestricted broker command-execution or global-input API.
 
-## Coordination and qualification
+## Component responsibilities
 
-Framework owns generated manifests, shared headless runtime, single-instance routing,
-user-review helpers and app adoption. Shell owns Settings background mode, installed
-unit/environment/presentation, cancellation and user policy controls. MCP Center owns
-catalog/enrollment, authorization before activation, contract validation, removal,
-resource bounds and existing authenticated IPC. Production Settings/Mail adoption
-requires those producers; broker fixtures do not establish production mail sending.
+The framework generates manifests, runs apps headlessly and routes launches to a
+single instance. The Shell provides Settings, window presentation and user policy
+controls. MCP Center authorizes calls, manages enrollment and validates contracts.
 
 Primary lifecycle references:
 

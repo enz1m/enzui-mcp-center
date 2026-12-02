@@ -191,8 +191,7 @@ async fn mcp_eof_cancels_live_work_before_sdk_response_drain() {
     .await
     .unwrap();
     mcp.send(json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"enzui_call","arguments":args}})).await;
-    // Prove the call reached the real app socket before closing stdin. Do not
-    // complete it: EOF must cancel it, not wait for a successful handler result.
+    // Keep the invocation pending so EOF is the only way it can finish.
     let id = invocation(&mut app).await.invocation_id;
     app.send_event(InvocationEvent::Accepted { invocation_id: id })
         .await
@@ -232,8 +231,7 @@ async fn nonreading_mcp_client_cannot_keep_the_adapter_process_alive() {
     let batch: String = (2..102)
         .map(|id| format!("{{\"jsonrpc\":\"2.0\",\"id\":{id},\"method\":\"tools/list\"}}\n"))
         .collect();
-    // Keep both pipes open, but never drain the catalog responses. Waiting on
-    // the child (not wait_with_output) must not relieve stdout backpressure.
+    // Waiting without draining stdout preserves the pipe backpressure.
     let write = timeout(
         Duration::from_secs(3),
         mcp.input.write_all(batch.as_bytes()),
@@ -258,9 +256,7 @@ async fn nonreading_malformed_mcp_client_cannot_bypass_output_deadline() {
         output: _output,
     } = Mcp::start(&f).await;
     let batch = "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":42}\n".repeat(4096);
-    // More replies than a kernel pipe holds. Feed concurrently because the
-    // stalled output must eventually backpressure input too; waiting for all
-    // input first would test the fixture's timeout rather than the adapter.
+    // Feed requests concurrently because the stalled output can also backpressure stdin.
     let feed = tokio::spawn(async move { input.write_all(batch.as_bytes()).await });
     // Keep stdin and stdout open, but never consume the Invalid Request replies.
     let result = timeout(Duration::from_secs(8), child.wait()).await;

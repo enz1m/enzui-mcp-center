@@ -139,8 +139,7 @@ impl BrokerState {
         let Some((original, true)) = ledger.terminal(id) else {
             return;
         };
-        // Failure never changes the caller result or produces a durable ack.
-        // A subsequent report can retry the checked transaction on this generation.
+        // A failed write leaves the caller's result intact and the report eligible to retry.
         if self.store.end_commit_report(id, original).is_err() {
             ledger.invalidate_persistence(id);
         }
@@ -287,8 +286,7 @@ impl Drop for InvocationGuard {
                 reason: "caller disconnected".to_owned(),
             });
         }
-        // EOF can race an app event already removed from the pending map.
-        // The broker-issued identity still ends; a finished entry is immutable.
+        // An app event can leave the pending map before EOF ends its invocation.
         self.state
             .end_commit(self.app_invocation_id, AuditOutcome::Cancelled);
     }
@@ -364,9 +362,7 @@ impl Broker {
         let Some(catalog) = &self.installed else {
             return Ok(());
         };
-        // Directory scans, schema compilation and SQLite writes block: run them
-        // off the async workers. A failed refresh keeps the last good catalog,
-        // so nothing is disconnected or forgotten for a transient error.
+        // Run blocking catalog reloads off async workers and retain the last good snapshot on failure.
         let (installed, state) = (Arc::clone(catalog), Arc::clone(&self.state));
         let (changed, failed) = tokio::task::spawn_blocking(move || {
             let unavailable =
@@ -629,8 +625,7 @@ impl Broker {
                 }
                 Some(_) = connections.join_next(), if !connections.is_empty() => {}
                 accepted = listener.accept(), if connections.len() < MAX_CONNECTIONS => {
-                    // Descriptor or memory exhaustion is transient: back off and
-                    // keep serving instead of tearing down every connection.
+                    // Back off on transient descriptor or memory exhaustion.
                     let (stream, _) = match accepted {
                         Ok(accepted) => accepted,
                         Err(error) => {
@@ -661,8 +656,7 @@ impl Broker {
             .lock()
             .map_err(|_| anyhow!("policy state unavailable"))? = EphemeralPolicy::default();
         self.state.pending_changed.notify_waiters();
-        // Do not unlink a replacement installed by the user or another process.
-        // Keep the listener alive until after this check so its inode stays pinned.
+        // Keep the listener alive to pin its inode while checking for a replacement path.
         if let Ok(current) = std::fs::symlink_metadata(&self.config.socket_path)
             && current.file_type().is_socket()
             && current.dev() == socket_identity.dev()

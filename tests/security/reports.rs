@@ -1,6 +1,5 @@
 use super::*;
 
-// Raw v3 frames test report admission independently of the legacy AppClient.
 async fn app_v3(f: &Fixture, risk: FunctionRisk) -> UnixStream {
     let (mut stream, version) = enzui_mcp_center::app_client::connect_negotiated(
         &f.config.socket_path,
@@ -197,7 +196,6 @@ async fn v3_report_real_storage_failure_is_retryable_and_new_connection_cannot_r
         Some(AuditOutcome::Completed)
     );
     drop(app);
-    // A fresh same-credential connection is a new authority generation.
     timeout(Duration::from_secs(2),async {
         loop {
             if matches!(f.request(&f.agent,f.session,AgentOperation::ListApps {query:None,cursor:None,limit:20}).await.unwrap(),AgentPayload::Apps {apps,..} if apps.is_empty()) {break;}

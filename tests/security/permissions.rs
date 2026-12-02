@@ -38,8 +38,7 @@ async fn cancellation_is_owned_by_agent_and_session() {
 async fn rotated_app_credential_does_not_reauthorize_an_old_registered_connection() {
     let f = Fixture::new().await;
     let _app = f.connect_app().await;
-    // Exercise the same persisted rotation as revoke + CLI reenrollment while
-    // retaining an old app connection, independently of disconnect notification.
+    // Keep the old connection open to test rotation independently of disconnect notification.
     f.store.revoke_credential(&f.app.id).unwrap();
     let replacement = make_credential(CredentialKind::App, &f.app.id, "Replacement");
     f.store.enroll(&replacement).unwrap();

@@ -461,7 +461,6 @@ impl Store {
                 transaction.execute("INSERT INTO function_contracts(app_id,function_id,digest) VALUES(?1,?2,?3) ON CONFLICT(app_id,function_id) DO UPDATE SET digest=excluded.digest", params![app_id, function_id, digest])?;
             }
         }
-        // Keep only the latest registration, not an unbounded history of names.
         for function_id in old
             .keys()
             .filter(|id| !contracts.iter().any(|(current, _)| current == *id))
@@ -501,7 +500,6 @@ impl Store {
     }
 
     /// `true` means a new durable row, `false` an identical durable duplicate.
-    /// Unlike the legacy audit helper this checks every write and the commit.
     /// # Errors
     /// Returns an error if the retained report cannot be committed to the database.
     pub fn persist_commit_report(
@@ -801,9 +799,7 @@ pub fn write_credential(path: &Path, credential: &CredentialFile) -> Result<()> 
     let parent = crate::config::parent_directory(path)?;
     ensure_private_dir(parent)?;
     let data = serde_json::to_vec_pretty(credential)?;
-    // Write a private temporary file completely, then link it into place: a
-    // crash never leaves a half-written credential under the real name, and
-    // an existing credential is never replaced.
+    // Publish a complete credential by linking it into place without replacing an existing file.
     let temporary = parent.join(format!(
         "{}{}.tmp",
         temporary_prefix(path),

@@ -93,8 +93,8 @@ content. The function still declares its output schema and `max_result_bytes`.
 ## App Connections
 
 An app connection is long-lived. Its first post-authentication message must be
-one registration whose app ID exactly matches the credential ID. Duplicate
-live instances are rejected in V2.
+one registration whose app ID exactly matches the credential ID. The broker
+refuses duplicate live registrations.
 
 The daemon can then send `Invoke` and `Cancel`. The app returns accepted,
 progress, completed, failed, or cancelled events. Only terminal events complete

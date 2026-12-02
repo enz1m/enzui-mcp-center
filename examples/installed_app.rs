@@ -67,7 +67,6 @@ async fn main() -> Result<()> {
     )
     .await?;
     let mut value = "available-without-window".to_owned();
-    // No display, renderer, window, mail transport or send operation exists in this fixture.
     loop {
         let message = tokio::time::timeout(std::time::Duration::from_secs(60), app.next()).await;
         match message {

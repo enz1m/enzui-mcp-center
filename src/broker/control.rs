@@ -356,7 +356,6 @@ impl Broker {
                 if policy.once.len() >= MAX_EPHEMERAL_GRANTS {
                     return Err(BrokerError::new("broker_busy", "Too many one-shot grants"));
                 }
-                // The broker always sets the digest; an empty one would match no call.
                 *policy
                     .once
                     .entry(SessionPermissionKey {

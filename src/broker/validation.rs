@@ -120,8 +120,7 @@ pub(super) fn compile_schema(schema: &Value) -> Result<jsonschema::Validator> {
         {
             bail!("nested schema resource identifiers are unsupported");
         }
-        // Visit schema positions, not user data in defaults/consts or a property
-        // named `id`. A $ref target is checked separately below as a schema too.
+        // Data defaults and property names are outside the schema namespace.
         for keyword in [
             "$defs",
             "definitions",
@@ -167,9 +166,7 @@ pub(super) fn compile_schema(schema: &Value) -> Result<jsonschema::Validator> {
         Ok(())
     }
     resource_identifiers(schema, false)?;
-    // Recursive schemas can make validation recurse without consuming input.
-    // Keep this IPC profile to acyclic local JSON Pointer references; nested
-    // objects and lists remain supported, while recursive data uses pagination.
+    // Recursive references can recur without consuming input, so the profile permits only acyclic local pointers.
     fn references<'a>(
         value: &'a Value,
         root: &'a Value,

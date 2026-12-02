@@ -100,8 +100,7 @@ fn cached_reference_chains_cannot_hide_expanded_schema_depth() {
 
 #[test]
 fn schema_reference_profile_rejects_nested_resource_identifiers() {
-    // A nested resource changes what a fragment-only $ref resolves against.
-    // The root-pointer acyclicity check must not accept that second namespace.
+    // A nested resource gives fragment references a separate resolution root.
     for schema in [
         json!({"type":"object","$defs":{"safe":true,"nested":{"$id":"urn:nested","$defs":{"safe":{"$ref":"#/$defs/safe"}},"$ref":"#/$defs/safe"}},"properties":{"item":{"$ref":"#/$defs/nested"}}}),
         json!({"$schema":"http://json-schema.org/draft-04/schema#","type":"object","properties":{"item":{"id":"urn:nested","type":"string"}}}),
@@ -493,7 +492,6 @@ async fn once_grant_covers_only_the_arguments_that_were_approved() {
     let other = json!({"limit":20,"folder":{"name":"inbox","id":7}});
     let error = fixture.authorize(session, &other).unwrap_err();
     assert_eq!(error.code, "permission_required");
-    // The consent request names the digest of the call it was raised for.
     let requests = fixture
         .broker
         .policy()
@@ -515,7 +513,6 @@ async fn once_grant_covers_only_the_arguments_that_were_approved() {
         fixture.authorize(session, &approved).unwrap_err().code,
         "permission_required"
     );
-    // A retry with other arguments supersedes the pending request instead of adding one.
     fixture.authorize(session, &json!({"limit":3})).unwrap_err();
     let requests = fixture
         .broker
@@ -537,10 +534,6 @@ async fn once_grant_covers_only_the_arguments_that_were_approved() {
     );
 }
 
-/// The person sees what they are allowing: the pending request carries the
-/// call's own arguments (bounded), not just their digest.
-///
-/// Sabotage: build `PendingConsent` with `arguments_preview: None`.
 #[tokio::test]
 async fn a_consent_request_shows_the_arguments_it_is_for() {
     let fixture = consent_fixture(sample_registration()).await;
@@ -565,17 +558,12 @@ async fn a_consent_request_shows_the_arguments_it_is_for() {
         serde_json::to_value(&request).unwrap()["arguments_preview"],
         json!(preview)
     );
-    // A huge argument is cut, with a marker, so a pending list stays small.
     let long = json!({"text": "x".repeat(20_000)});
     let preview = arguments_preview(&long).unwrap();
     assert!(preview.chars().count() <= ARGUMENTS_PREVIEW_LIMIT + 2 && preview.ends_with('…'));
     assert_eq!(arguments_preview(&json!({})), None);
 }
 
-/// Deny is not "ask again immediately": the same call retried by the agent is
-/// refused for a while without reopening the prompt; a different call asks.
-///
-/// Sabotage: make `ConsentDecision::Deny` record nothing again.
 #[tokio::test]
 async fn a_declined_call_does_not_reopen_the_prompt_at_once() {
     let fixture = consent_fixture(sample_registration()).await;
@@ -595,7 +583,6 @@ async fn a_declined_call_does_not_reopen_the_prompt_at_once() {
             .code,
         "permission_required"
     );
-    // Another session of the same agent is asked as usual.
     assert_eq!(
         fixture.authorize(Uuid::new_v4(), &call).unwrap_err().code,
         "permission_required"
@@ -720,11 +707,9 @@ async fn wait_pending_answers_a_changed_set_at_once_and_otherwise_waits_for_the_
         })
     };
 
-    // No version yet: the current (empty) set comes back immediately.
     let (requests, empty) = pending_reply(wait(None).await);
     assert!(requests.is_empty());
 
-    // An unchanged set waits; a consent added meanwhile ends the wait.
     let id = Uuid::new_v4();
     let adder = broker.clone();
     let started = std::time::Instant::now();
@@ -749,7 +734,6 @@ async fn wait_pending_answers_a_changed_set_at_once_and_otherwise_waits_for_the_
     );
     assert_ne!(with_one, empty);
 
-    // A removal also ends the wait, and a stale version is answered at once.
     let remover = broker.clone();
     let remove = tokio::spawn(async move {
         tokio::time::sleep(Duration::from_millis(50)).await;

@@ -105,8 +105,7 @@ async fn main() -> Result<()> {
                 })
                 .await?;
             }
-            // This mock completes synchronously. A later cancellation names
-            // already-terminal work and must not emit a second terminal event.
+            // A cancellation for completed work cannot emit a second terminal event.
             BrokerToApp::Cancel { .. } => {}
             BrokerToApp::Registered | BrokerToApp::RegistrationRejected { .. } => {}
         }

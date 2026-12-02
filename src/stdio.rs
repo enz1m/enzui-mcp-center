@@ -114,10 +114,8 @@ where
     }
 }
 
-// AsyncRwTransport also writes Invalid Request responses directly from receive().
-// Bound the underlying writer, not just Transport::send, so those responses
-// cannot bypass the deadline. One budget spans all partial writes through flush;
-// a slowly draining peer cannot restart it, and idle time between frames is free.
+// A writer deadline also covers SDK error replies emitted directly from receive().
+// The same budget applies across partial writes and flush.
 struct DeadlineWriter<W> {
     inner: Pin<Box<W>>,
     deadline: Option<Pin<Box<tokio::time::Sleep>>>,
@@ -328,8 +326,7 @@ mod tests {
         let response: serde_json::Value = serde_json::from_slice(&bytes[..count]).unwrap();
         assert_eq!(response["error"]["code"], -32600);
 
-        // SDK data-error replies are written inside receive(), not via send().
-        // An unconsumed one-byte pipe forces that exact path to apply its bound.
+        // A one-byte pipe stalls the SDK's direct error-write path.
         let (writer, _nonreading_peer) = tokio::io::duplex(1);
         let mut transport = BoundedTransport::new(invalid.as_slice(), writer);
         assert!(

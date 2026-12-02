@@ -292,8 +292,7 @@ async fn run(arguments: Arguments) -> Result<()> {
                 } else {
                     arguments.app_manifest_dir.clone()
                 },
-                // The packaged catalog also covers Flatpak apps installed for
-                // everyone; explicit manifest directories (tests) do not.
+                // Explicit manifest roots exclude the packaged system Flatpak catalog.
                 if arguments.app_manifest_dir.is_empty() {
                     vec![PathBuf::from("/var/lib/flatpak/app")]
                 } else {

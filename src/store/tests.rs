@@ -181,10 +181,9 @@ fn credential_left_linked_by_an_interrupted_write_is_recovered() {
     let path = directory.path().join("app.credential.json");
     let credential = make_credential(CredentialKind::App, "app", "App");
     write_credential(&path, &credential).unwrap();
-    // A crash between link and unlink, by an earlier broker process.
+    // Both names survive an interrupted publish between link and unlink.
     let leftover = directory.path().join(".app.credential.json.4242.tmp");
     std::fs::hard_link(&path, &leftover).unwrap();
-    // Lookalikes that are not this credential's temporary stay untouched.
     let unrelated = directory.path().join(".app.credential.json.99.tmp");
     std::fs::write(&unrelated, b"other").unwrap();
     let foreign = directory.path().join(".app.credential.json.x.tmp");

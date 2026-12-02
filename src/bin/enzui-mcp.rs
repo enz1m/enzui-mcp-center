@@ -28,9 +28,7 @@ fn main() -> Result<()> {
         .enable_all()
         .build()?;
     let result = runtime.block_on(run());
-    // Tokio stdio uses blocking OS reads/writes that cannot be cancelled. The
-    // service and broker session are already closed by run(); do not wait for a
-    // harness to close stdin (or drain stdout) before this process can exit.
+    // Uncancellable Tokio stdio must not keep the process alive after the broker session ends.
     runtime.shutdown_timeout(std::time::Duration::from_millis(100));
     result
 }
@@ -57,11 +55,9 @@ async fn run() -> Result<()> {
     let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     let result = tokio::select! {
         result = &mut waiting => result,
-        // EOF otherwise leaves request tokens live during the SDK's response
-        // drain, delaying app cancellation until that timeout expires.
+        // EOF cancels app requests before the SDK waits for its response drain.
         () = async {
-            // Drop the watch read guard before awaiting shutdown: close() must
-            // be able to publish the stopped state again without a held lock.
+            // Release the watch guard so shutdown can publish the stopped state.
             let _ = transport_stopped.wait_for(|stopped| *stopped).await;
         } => { cancellation.cancel(); waiting.await },
         _ = term.recv() => { cancellation.cancel(); waiting.await },

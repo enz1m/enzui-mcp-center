@@ -125,8 +125,7 @@ impl Broker {
                     message = receiver.recv() => {
                         let Some(message) = message else { return Ok::<(), anyhow::Error>(()); };
                         match tokio::time::timeout(AUTH_TIMEOUT, write_frame(&mut writer, &message)).await? {
-                            // InvalidData is an encode/size refusal before any byte is
-                            // written: fail that call, not the connection and its others.
+                            // InvalidData occurs before any write, so the connection can still serve other calls.
                             Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
                                 let BrokerToApp::Invoke { invocation } = message else { return Err(error.into()); };
                                 self.handle_app_event(connection_id, InvocationEvent::Failed {

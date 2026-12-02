@@ -129,9 +129,7 @@ impl InstalledCatalog {
     pub(crate) fn refresh(&mut self, store: &Store) -> Result<Vec<String>> {
         let result = self.load(store);
         if result.is_err() {
-            // A transient or whole-catalog failure (unreadable root, upgrade in
-            // progress) keeps the last good catalog and every stored grant; the
-            // next cycle retries. Never treat it as "everything uninstalled".
+            // An unreadable catalog cannot establish that app contracts were removed.
             self.signature = None;
         }
         result
@@ -159,8 +157,7 @@ impl InstalledCatalog {
             }
         }
         paths.sort();
-        // Native packages first: a Flatpak of an app already installed
-        // natively is skipped as a duplicate identity.
+        // A native installation owns the shared app ID when both formats are present.
         let mut deployed = Vec::new();
         for root in &self.flatpak_roots {
             if !root.try_exists()? {
@@ -210,13 +207,10 @@ impl InstalledCatalog {
         let mut apps = BTreeMap::new();
         let mut skipped = BTreeMap::new();
         for (path, stamp) in &signature {
-            // One bad manifest (third-party schema, hardlink, half-written during
-            // an upgrade) must not disable every other installed app.
             match self.load_one(store, path, &apps) {
                 Ok(Some((id, app))) => {
                     apps.insert(id, app);
                 }
-                // Revoked enrollment: deliberately not offered.
                 Ok(None) => {}
                 Err(error) => {
                     let error = format!("{error:#}");
@@ -277,8 +271,7 @@ impl InstalledCatalog {
                     bail!("installed credential mismatch");
                 }
             } else {
-                // Never enrolled: a credential file that cannot be read (left
-                // half-written by a crash) is replaceable, not a permanent outage.
+                // A failed write before enrollment can leave an unreadable credential.
                 let existing = if credential.try_exists()? {
                     match read_credential(&credential, CredentialKind::App) {
                         Ok(file) => Some(file),
@@ -361,9 +354,7 @@ impl InstalledCatalog {
             })
             .cloned()
             .collect::<Vec<_>>();
-        // Stored "Always" grants and contracts are removed only when every
-        // manifest was read: an app missing because its file was skipped is
-        // not uninstalled.
+        // A skipped manifest cannot establish that an app was uninstalled.
         let complete = skipped.is_empty();
         if complete {
             for id in self.apps.keys().filter(|id| !apps.contains_key(*id)) {
@@ -461,13 +452,6 @@ mod tests {
         (directory, path, store, catalog)
     }
 
-    /// A Flatpak deploy's manifest is admitted under its deploy's app ID and
-    /// starts through the Flatpak unit; its OSTree hardlinks are expected. A
-    /// native package of the same app takes precedence, and a deploy whose
-    /// manifest names another app is refused.
-    ///
-    /// Sabotage: drop the Flatpak unit choice, the hardlink allowance, the
-    /// native-first order, or the filename check in `read_manifest_from`.
     #[test]
     fn flatpak_deploys_are_admitted_under_their_own_id() {
         let (directory, native, store, catalog) = fixture();
@@ -517,7 +501,6 @@ mod tests {
         assert_eq!(before.ino(), after.ino());
         assert_eq!(before.len(), after.len());
         assert_eq!(before.modified().unwrap(), after.modified().unwrap());
-        // Only the tampered manifest is refused; the catalog itself loads.
         catalog.refresh(&store).unwrap();
         assert!(catalog.apps.is_empty());
         assert_eq!(
@@ -543,16 +526,13 @@ mod tests {
         let first = catalog.skipped[&bad].clone();
         let signature = catalog.signature.as_ref().map(std::vec::Vec::len);
         assert_eq!(signature, Some(2));
-        // An unchanged failure is not reloaded: the cached apps Arc survives.
         let apps = Arc::clone(&catalog.apps);
         catalog.refresh(&store).unwrap();
         assert!(Arc::ptr_eq(&apps, &catalog.apps));
-        // The slow retry reloads, still skipping the same failure.
         catalog.retry_skipped_at = Some(std::time::Instant::now());
         catalog.refresh(&store).unwrap();
         assert!(!Arc::ptr_eq(&apps, &catalog.apps));
         assert!(catalog.skipped[&bad] == first);
-        // A changed stamp is reloaded at once and a repaired manifest loads.
         let apps = Arc::clone(&catalog.apps);
         std::fs::write(&bad, b"{}").unwrap();
         catalog.refresh(&store).unwrap();

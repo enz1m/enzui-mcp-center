@@ -189,8 +189,7 @@ pub async fn connect_negotiated(
             },
         )
         .await?;
-        // Only an entirely empty acceptance closure denotes the legacy path.
-        // Once any header/payload byte arrives, truncation must fail closed.
+        // Retry with legacy authentication only if the peer closes before sending any bytes.
         let mut first = [0_u8; 1];
         if stream.read(&mut first).await? == 0 {
             drop(stream);

@@ -72,8 +72,8 @@ enzui-center history list --limit 50
 
 Consent supports once, session, persistent allow, deny, and persistent deny.
 Permissions are enforced by the broker on each call. The desktop supplies a trusted graphical consent presenter; CLI approval is
-also supported. Production app background-mode adoption remains framework/app work. Installing this service does not add capabilities to existing apps. Packages that
-ship an installed capability manifest remain discoverable when closed; authorized
+also supported. Packages that ship an installed capability manifest remain
+discoverable when closed; authorized
 calls activate their matching systemd user unit. See
 [installed app lifecycle](docs/INSTALLED_APPS.md).
 

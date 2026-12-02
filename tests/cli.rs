@@ -94,8 +94,6 @@ fn enrollment_is_private_no_runtime_required_and_never_overwrites_files() {
             .success()
     );
     assert!(!invalid_path.exists());
-    // A mismatched control secret must fail at initialization, not leave a daemon
-    // running with a control credential that can never authenticate.
     let mut invalid_control = control;
     invalid_control.secret = "00".repeat(32);
     std::fs::write(
