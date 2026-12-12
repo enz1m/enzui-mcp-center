@@ -4,6 +4,11 @@ A per-user Linux capability broker for enzUI applications and AI harnesses.
 `enzui-center` manages authenticated app registration, permissions, and activity;
 `enzui-mcp` exposes a small MCP stdio interface to one enrolled harness.
 
+<p align="center">
+  <a href="docs/screenshots/approval.webp"><img src="docs/screenshots/approval.webp" width="480" alt="A prompt asking whether the Assistant may call the Settings function that changes a setting, with Deny, Never allow and Allow once"></a>
+  <br><sub>Approving a harness's call to an app function</sub>
+</p>
+
 ## MCP interface
 
 Only four tools are advertised: `enzui_apps`, `enzui_functions`, `enzui_function`,
