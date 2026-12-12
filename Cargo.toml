@@ -25,7 +25,7 @@ hex = "0.4"
 hmac = "0.12"
 jsonschema = { version = "0.47", default-features = false }
 landlock = "0.4.7"
-nix = { version = "0.31", features = ["user"] }
+nix = { version = "0.31", features = ["user", "inotify"] }
 rand = "0.10"
 rmcp = { version = "=3.2.0", default-features = false, features = ["macros", "server", "transport-io"] }
 rusqlite = { version = "0.37", features = ["bundled"] }

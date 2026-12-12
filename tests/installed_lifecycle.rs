@@ -173,6 +173,14 @@ async fn offline_discovery_consent_drift_removal_and_reinstall() {
         .set_permission("agent-test", "org.enzui.Lifecycle", "read", true)
         .unwrap();
     std::fs::remove_file(&manifest).unwrap();
+    // Revocation must reach a connected app without another discovery request.
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        while store.installed_app_enabled("org.enzui.Lifecycle").unwrap() != Some(false) {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
     assert!(
         matches!(request(&socket, &agent, AgentOperation::ListApps { query:None,cursor:None,limit:20 }).await.unwrap(),AgentPayload::Apps { apps,.. } if apps.is_empty())
     );

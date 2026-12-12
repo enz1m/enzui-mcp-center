@@ -358,6 +358,41 @@ impl Broker {
         self
     }
 
+    async fn reconcile_installed(&self) {
+        let Some(installed) = &self.installed else {
+            return std::future::pending().await;
+        };
+        loop {
+            let source = Arc::clone(installed);
+            let watch =
+                tokio::task::spawn_blocking(move || source.catalog.lock().ok()?.watch().ok())
+                    .await
+                    .ok()
+                    .flatten()
+                    .and_then(|fd| {
+                        tokio::io::unix::AsyncFd::with_interest(fd, tokio::io::Interest::READABLE)
+                            .ok()
+                    });
+            let failed = self.refresh_installed().await.is_err();
+            if failed {
+                tracing::warn!("installed catalog unavailable");
+            }
+            if let Some(watch) = watch.filter(|_| !failed) {
+                // A slow sweep retries skipped entries and covers lost events.
+                // Drop the whole queue after a short burst of package writes.
+                match tokio::time::timeout(Duration::from_secs(60), watch.readable()).await {
+                    Err(_) => continue,
+                    Ok(Ok(_)) => {
+                        tokio::time::sleep(Duration::from_millis(150)).await;
+                        continue;
+                    }
+                    Ok(Err(_)) => {}
+                }
+            }
+            tokio::time::sleep(Duration::from_secs(3)).await;
+        }
+    }
+
     async fn refresh_installed(&self) -> Result<(), BrokerError> {
         let Some(catalog) = &self.installed else {
             return Ok(());
@@ -612,14 +647,12 @@ impl Broker {
 
         tokio::pin!(shutdown);
         let mut connections = JoinSet::new();
-        let mut reconciliation = tokio::time::interval(Duration::from_secs(3));
-        reconciliation.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let reconciliation = self.reconcile_installed();
+        tokio::pin!(reconciliation);
 
         loop {
             tokio::select! {
-                _ = reconciliation.tick(), if self.installed.is_some() => {
-                    if self.refresh_installed().await.is_err() { tracing::warn!("installed catalog unavailable"); }
-                }
+                () = &mut reconciliation => unreachable!("reconciliation runs until shutdown"),
                 () = &mut shutdown => {
                     break;
                 }

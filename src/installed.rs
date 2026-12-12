@@ -126,6 +126,62 @@ impl InstalledCatalog {
         Ok(self)
     }
 
+    /// Rebuild after every change, including overflow and directory replacement.
+    /// Arm each parent before looking up its children so a concurrent deployment
+    /// either appears in the following scan or makes the descriptor readable.
+    pub(crate) fn watch(&self) -> Result<std::os::fd::OwnedFd> {
+        use nix::sys::inotify::{AddWatchFlags as Mask, InitFlags, Inotify};
+        let events = Inotify::init(InitFlags::IN_NONBLOCK | InitFlags::IN_CLOEXEC)?;
+        let watch = |path: &Path| -> Result<()> {
+            let mask = Mask::IN_ONLYDIR
+                | Mask::IN_CREATE
+                | Mask::IN_DELETE
+                | Mask::IN_MOVE
+                | Mask::IN_DELETE_SELF
+                | Mask::IN_MOVE_SELF
+                | Mask::IN_ATTRIB
+                | Mask::IN_CLOSE_WRITE
+                | Mask::IN_MODIFY;
+            for ancestor in path.ancestors() {
+                match events.add_watch(ancestor, mask) {
+                    Ok(_) => return Ok(()),
+                    Err(nix::errno::Errno::ENOENT) => continue,
+                    Err(error) => return Err(error.into()),
+                }
+            }
+            bail!("no catalog ancestor available")
+        };
+        for root in &self.roots {
+            watch(root)?;
+        }
+        let mut count = 0;
+        for root in &self.flatpak_roots {
+            watch(root)?;
+            if !root.try_exists()? {
+                continue;
+            }
+            trusted(&std::fs::symlink_metadata(root)?)?;
+            for entry in std::fs::read_dir(root)? {
+                count += 1;
+                if count > MAX_MANIFESTS {
+                    bail!("too many deployment watches");
+                }
+                let app = entry?.path();
+                let Some(id) = app.file_name().and_then(|name| name.to_str()) else {
+                    continue;
+                };
+                if crate::broker::validate_identifier(id, "app ID").is_err() {
+                    continue;
+                }
+                watch(&app)?;
+                let branch = app.join("current");
+                watch(&branch)?;
+                watch(&branch.join("active/files/share/enzui/agent-apps"))?;
+            }
+        }
+        Ok(events.into())
+    }
+
     pub(crate) fn refresh(&mut self, store: &Store) -> Result<Vec<String>> {
         let result = self.load(store);
         if result.is_err() {
