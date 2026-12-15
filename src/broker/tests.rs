@@ -5,7 +5,7 @@ use serde_json::json;
 fn sample_registration() -> AppRegistration {
     AppRegistration {
         app: AppMetadata {
-            id: "org.enzui.Mail".to_owned(),
+            id: "dev.enzim.Mail".to_owned(),
             name: "Mail".to_owned(),
             description: "Mail client".to_owned(),
             version: "1.0.0".to_owned(),
@@ -275,7 +275,7 @@ async fn full_commit_ledger_refuses_before_once_consumption_or_dispatch() {
     );
     let app = crate::crypto::make_credential(
         crate::protocol::CredentialKind::App,
-        "org.enzui.Mail",
+        "dev.enzim.Mail",
         "Mail",
     );
     broker.state.store.enroll(&agent).unwrap();
@@ -637,7 +637,7 @@ async fn oversized_app_message_is_refused_before_consuming_consent() {
             Uuid::new_v4(),
             &fixture.peer,
             session,
-            "org.enzui.Mail",
+            "dev.enzim.Mail",
             "list_emails",
             arguments.clone(),
             None,
@@ -666,7 +666,7 @@ fn pending_consent(request_id: Uuid) -> PendingConsent {
         agent_id: "agent".into(),
         agent_name: "Agent".into(),
         session_id: Uuid::new_v4(),
-        app_id: "org.enzui.Mail".into(),
+        app_id: "dev.enzim.Mail".into(),
         app_name: "Mail".into(),
         function_id: "send".into(),
         function_title: "Send".into(),

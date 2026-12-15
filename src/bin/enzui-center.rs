@@ -17,7 +17,7 @@ use tracing_subscriber::EnvFilter;
 use uuid::Uuid;
 
 const CONTROL_ID: &str = "control";
-const ASSISTANT_ID: &str = "dev.enzui.Assistant";
+const ASSISTANT_ID: &str = "dev.enzim.Assistant";
 
 #[derive(Debug, Parser)]
 #[command(version, about = "Per-user enzUI agent capability broker")]
@@ -456,7 +456,7 @@ fn initialize_assistant(store: &Store, state_dir: &Path) -> Result<()> {
     };
     let agents = state_dir.join("agents");
     config::ensure_private_dir(&agents)?;
-    let path = agents.join("dev.enzui.Assistant.credential.json");
+    let path = agents.join("dev.enzim.Assistant.credential.json");
     match std::fs::symlink_metadata(&path) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             let credential = CredentialFile {
@@ -519,7 +519,7 @@ mod tests {
         let store = Store::open(&dir.path().join("center.db"))?;
         let path = dir
             .path()
-            .join("agents/dev.enzui.Assistant.credential.json");
+            .join("agents/dev.enzim.Assistant.credential.json");
 
         initialize_assistant(&store, dir.path())?;
         let expected = read_credential(&path, CredentialKind::Agent)?;

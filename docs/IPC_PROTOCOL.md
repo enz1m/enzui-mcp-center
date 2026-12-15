@@ -49,7 +49,7 @@ required.
 Credential files remain version **1**, independently of wire version 2:
 
 ```json
-{"version":1,"kind":"app","id":"org.enzui.Example","display_name":"Example","secret":"64 lowercase hex characters"}
+{"version":1,"kind":"app","id":"dev.enzim.Example","display_name":"Example","secret":"64 lowercase hex characters"}
 ```
 
 The secret is decoded to 32 bytes before HMAC. Files must be regular, user-owned,
@@ -57,10 +57,10 @@ not symlinks, and inaccessible to group/others. Enrollment creates mode 0600 fil
 
 Golden vector (independently computed with Python `hmac` / `hashlib.sha256`):
 secret = 32 bytes of `07`, server nonce = `00` repeated 32 times, client nonce =
-`11` repeated 32 times, role = `app`, ID = `org.enzui.Example`, UID = 1000.
+`11` repeated 32 times, role = `app`, ID = `dev.enzim.Example`, UID = 1000.
 
-- Client proof: `c651a6fe86746ef8a6c5cfc6e00be3e8f73956bb6cb05142884f1126eef0733f`
-- Broker proof: `4f348f83c29d613455301ca64541e96c8783a1d2d55b792ff8f2890473f07511`
+- Client proof: `1508d966e9c00e537d2c30bb4a93bbf29616e2354a0b016ff9f26e385ee6c16e`
+- Broker proof: `53b79c21ffb5c3b55021bd657b5fa52f874c0fa86cb19a0e9cd149afc445abfe`
 
 ## Agent Connections
 

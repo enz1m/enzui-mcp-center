@@ -346,7 +346,7 @@ async fn client_rejects_impostor_broker_and_insecure_socket_before_registration(
                 "impostor obtained registration"
             );
         });
-        let credential = make_credential(CredentialKind::App, "org.enzui.Test", "Test");
+        let credential = make_credential(CredentialKind::App, "dev.enzim.Test", "Test");
         assert!(
             connect_authenticated(&socket, &credential, WireRole::App)
                 .await

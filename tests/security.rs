@@ -46,7 +46,7 @@ impl Fixture {
         let agent = make_credential(CredentialKind::Agent, "agent-a", "Agent A");
         let other = make_credential(CredentialKind::Agent, "agent-b", "Agent B");
         let control = make_credential(CredentialKind::Control, "control", "Control");
-        let app = make_credential(CredentialKind::App, "org.enzui.Test", "Test");
+        let app = make_credential(CredentialKind::App, "dev.enzim.Test", "Test");
         for credential in [&agent, &other, &control, &app] {
             store.enroll(credential).unwrap();
         }
@@ -216,7 +216,7 @@ impl Drop for Fixture {
 fn registration() -> AppRegistration {
     AppRegistration {
         app: AppMetadata {
-            id: "org.enzui.Test".into(),
+            id: "dev.enzim.Test".into(),
             name: "Test".into(),
             description: "Test application".into(),
             version: "1".into(),
@@ -243,7 +243,7 @@ fn registration() -> AppRegistration {
 
 fn invoke() -> AgentOperation {
     AgentOperation::Invoke {
-        app_id: "org.enzui.Test".into(),
+        app_id: "dev.enzim.Test".into(),
         function_id: "echo".into(),
         arguments: json!({"value":"hello"}),
         idempotency_key: None,

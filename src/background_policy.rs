@@ -155,18 +155,18 @@ mod tests {
     #[test]
     fn future_agent_denial_does_not_disable_other_sources() {
         let (_root, path, uid) = fixture();
-        assert!(agent_allowed(&path, "org.enzui.Files", uid).unwrap());
+        assert!(agent_allowed(&path, "dev.enzim.Files", uid).unwrap());
         write(
             &path,
-            r#"{"schema":1,"apps":{"org.enzui.Files":{"agent":false,"user":true,"autostart":true}}}"#,
+            r#"{"schema":1,"apps":{"dev.enzim.Files":{"agent":false,"user":true,"autostart":true}}}"#,
         );
-        assert!(!agent_allowed(&path, "org.enzui.Files", uid).unwrap());
-        assert!(agent_allowed(&path, "dev.enzui.Settings", uid).unwrap());
+        assert!(!agent_allowed(&path, "dev.enzim.Files", uid).unwrap());
+        assert!(agent_allowed(&path, "dev.enzim.Settings", uid).unwrap());
         for agent in [false, true] {
             for search in [false, true] {
-                let body = serde_json::json!({"schema":1,"apps":{"org.enzui.Files":{"agent":agent,"search":search}}});
+                let body = serde_json::json!({"schema":1,"apps":{"dev.enzim.Files":{"agent":agent,"search":search}}});
                 write(&path, &body.to_string());
-                assert_eq!(agent_allowed(&path, "org.enzui.Files", uid).unwrap(), agent);
+                assert_eq!(agent_allowed(&path, "dev.enzim.Files", uid).unwrap(), agent);
             }
         }
     }

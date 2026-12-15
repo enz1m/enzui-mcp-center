@@ -163,7 +163,7 @@ mod tests {
             server_nonce: &"00".repeat(32),
             client_nonce: &"11".repeat(32),
             role: WireRole::App,
-            credential_id: "org.enzui.Example",
+            credential_id: "dev.enzim.Example",
             uid: 1000,
         };
         let caps = ["app_commit_reports_v1", "agent_commit_report_history_v1"];
@@ -171,11 +171,11 @@ mod tests {
         let broker = context.proof_v3(&[7; 32], "broker", &caps);
         assert_eq!(
             client,
-            "fa86a3c16574f210795952ec86714b303cc8b0680ce92ba81ba2b34bfe7693d8"
+            "6a77e65a3061d9cb365bd5b5943617bdfd92126437b7b2bd7c57cdd8eead1dd0"
         );
         assert_eq!(
             broker,
-            "00504b612b3258aa5110eea88480de461224790107e1d356193c28c8c2e798be"
+            "79de196f73790f215eced688caec1b5d257226f53db2036dc5a0c21f1b13f46b"
         );
         assert!(context.verify_v3(&[7; 32], "broker", &caps, &broker));
         assert!(!context.verify_v3(&[7; 32], "broker", &[caps[1], caps[0]], &broker));
@@ -194,16 +194,16 @@ mod tests {
             server_nonce: &server_nonce,
             client_nonce: &client_nonce,
             role: WireRole::App,
-            credential_id: "org.enzui.Example",
+            credential_id: "dev.enzim.Example",
             uid: 1000,
         };
         assert_eq!(
             context.proof(&[7; 32], "client"),
-            "c651a6fe86746ef8a6c5cfc6e00be3e8f73956bb6cb05142884f1126eef0733f"
+            "1508d966e9c00e537d2c30bb4a93bbf29616e2354a0b016ff9f26e385ee6c16e"
         );
         assert_eq!(
             context.proof(&[7; 32], "broker"),
-            "4f348f83c29d613455301ca64541e96c8783a1d2d55b792ff8f2890473f07511"
+            "53b79c21ffb5c3b55021bd657b5fa52f874c0fa86cb19a0e9cd149afc445abfe"
         );
     }
 

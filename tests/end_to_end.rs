@@ -30,7 +30,7 @@ async fn permissioned_call_routes_to_registered_app() {
     let database = directory.path().join("center.db");
     let socket = directory.path().join("center.sock");
     let agent = make_credential(CredentialKind::Agent, "agent-test", "Test Agent");
-    let app_credential = make_credential(CredentialKind::App, "org.enzui.Mail", "Mail");
+    let app_credential = make_credential(CredentialKind::App, "dev.enzim.Mail", "Mail");
     let control = make_credential(CredentialKind::Control, "control", "Control");
     let store = Store::open(&database).unwrap();
     store.enroll(&agent).unwrap();
@@ -81,7 +81,7 @@ async fn permissioned_call_routes_to_registered_app() {
     let AgentPayload::Apps { apps, .. } = apps else {
         panic!("unexpected app list response");
     };
-    assert_eq!(apps[0].id, "org.enzui.Mail");
+    assert_eq!(apps[0].id, "dev.enzim.Mail");
 
     let denied = agent_request(&socket, &agent, session_id, invoke_operation())
         .await
@@ -133,7 +133,7 @@ async fn permissioned_call_routes_to_registered_app() {
 fn registration() -> AppRegistration {
     AppRegistration {
         app: AppMetadata {
-            id: "org.enzui.Mail".to_owned(),
+            id: "dev.enzim.Mail".to_owned(),
             name: "Mail".to_owned(),
             description: "Test mail client".to_owned(),
             version: "1.0.0".to_owned(),
@@ -180,7 +180,7 @@ fn registration() -> AppRegistration {
 
 fn invoke_operation() -> AgentOperation {
     AgentOperation::Invoke {
-        app_id: "org.enzui.Mail".to_owned(),
+        app_id: "dev.enzim.Mail".to_owned(),
         function_id: "list_emails".to_owned(),
         arguments: json!({ "limit": 10 }),
         idempotency_key: None,

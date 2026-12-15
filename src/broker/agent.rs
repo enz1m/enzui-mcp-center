@@ -660,8 +660,8 @@ impl Broker {
             }
         }
 
-        if peer.credential_id == "dev.enzui.Assistant"
-            && key.app_id == "dev.enzui.Settings"
+        if peer.credential_id == "dev.enzim.Assistant"
+            && key.app_id == "dev.enzim.Settings"
             && function.risk == crate::protocol::FunctionRisk::ReadOnly
             && matches!(
                 function.id.as_str(),

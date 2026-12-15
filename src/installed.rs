@@ -531,14 +531,14 @@ mod tests {
             // The installation's repository holds the same object.
             std::fs::hard_link(&path, directory.path().join(format!("{id}.object"))).unwrap();
         };
-        deploy("org.enzui.Calendar", "org.enzui.Calendar");
+        deploy("dev.enzim.Calendar", "dev.enzim.Calendar");
         deploy("dev.enzim.Lifecycle", "dev.enzim.Lifecycle");
         deploy("dev.enzim.Imposter", "dev.enzim.Unclaimed");
         let mut catalog = catalog.with_flatpak_roots(vec![installation]).unwrap();
         catalog.refresh(&store).unwrap();
         assert_eq!(
-            catalog.apps["org.enzui.Calendar"].unit,
-            "enzui-agent-flatpak@org.enzui.Calendar.service"
+            catalog.apps["dev.enzim.Calendar"].unit,
+            "enzui-agent-flatpak@dev.enzim.Calendar.service"
         );
         assert_eq!(
             catalog.apps["dev.enzim.Lifecycle"].unit,

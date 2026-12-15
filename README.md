@@ -39,8 +39,8 @@ session. Framework compatibility is described in
 binaries does not install or enable the service. Do not bake app credentials,
 agent credentials or a private broker database into a package.
 
-The packaged user service provisions `dev.enzui.Assistant` as
-`agents/dev.enzui.Assistant.credential.json` beside the broker database. It
+The packaged user service provisions `dev.enzim.Assistant` as
+`agents/dev.enzim.Assistant.credential.json` beside the broker database. It
 publishes the active enrollment from the database at startup when the file is
 missing and respects previous revocation.
 
@@ -57,7 +57,7 @@ enzui-mcp --credential /private/path/harness.credential.json
 An app uses its own separately enrolled credential:
 
 ```sh
-enzui-center enroll app --id org.enzui.Mail --name Mail --output /private/path/mail.credential.json
+enzui-center enroll app --id dev.enzim.Mail --name Mail --output /private/path/mail.credential.json
 ```
 
 These are CLI examples, not automatically provisioned identities. Keep control
