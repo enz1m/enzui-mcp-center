@@ -62,7 +62,7 @@ The packaged broker also reads the system Flatpak installation
 (`/var/lib/flatpak/app`): an app deployed there that ships
 `/app/share/enzui/agent-apps/APP_ID.json` is admitted like a package, under the
 app ID of its deploy directory (the manifest must name the same app). It starts
-through `enzui-agent-flatpak@APP_ID.service`, which runs
+through `enzimos-agent-flatpak@APP_ID.service`, which runs
 `flatpak run APP_ID --agent-background` in the app's own sandbox, so the
 manifest's `activation_unit` is not used. A natively installed app of the same
 ID takes precedence. The sandbox needs the broker socket and the app's own

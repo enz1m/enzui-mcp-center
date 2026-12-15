@@ -1,7 +1,7 @@
 [Unit]
 Description=enzUI per-user agent capability broker
 ConditionUser=!@system
-PartOf=enzui-session.target
+PartOf=enzimos-session.target
 
 [Service]
 Type=simple

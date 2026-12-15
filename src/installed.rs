@@ -112,7 +112,7 @@ impl InstalledCatalog {
     /// the package roots (root or this user, writable by no one else). A
     /// deploy directory is named by its app ID, so a manifest there speaks
     /// only for its own app. Such an app
-    /// starts through `enzui-agent-flatpak@APP_ID.service`, which runs it with
+    /// starts through `enzimos-agent-flatpak@APP_ID.service`, which runs it with
     /// `flatpak run` in its sandbox; a natively installed app of the same ID
     /// takes precedence.
     ///
@@ -371,7 +371,7 @@ impl InstalledCatalog {
                 .collect::<Result<Vec<_>>>()?;
             store.observe_contracts(&id, &contracts)?;
             let unit = if flatpak {
-                format!("enzui-agent-flatpak@{id}.service")
+                format!("enzimos-agent-flatpak@{id}.service")
             } else {
                 manifest.activation_unit
             };
@@ -538,7 +538,7 @@ mod tests {
         catalog.refresh(&store).unwrap();
         assert_eq!(
             catalog.apps["dev.enzim.Calendar"].unit,
-            "enzui-agent-flatpak@dev.enzim.Calendar.service"
+            "enzimos-agent-flatpak@dev.enzim.Calendar.service"
         );
         assert_eq!(
             catalog.apps["dev.enzim.Lifecycle"].unit,
