@@ -27,7 +27,7 @@ async fn main() -> Result<()> {
     };
     let registration = AppRegistration {
         app: AppMetadata {
-            id: "org.enzui.MockMail".to_owned(),
+            id: "dev.enzim.MockMail".to_owned(),
             name: "Mock Mail".to_owned(),
             description: "Development-only mail function example".to_owned(),
             version: "0.1.0".to_owned(),

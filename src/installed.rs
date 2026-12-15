@@ -489,12 +489,12 @@ mod tests {
             .unwrap();
         let root = directory.path().join("manifests");
         std::fs::create_dir(&root).unwrap();
-        let path = root.join("org.enzui.Lifecycle.json");
+        let path = root.join("dev.enzim.Lifecycle.json");
         let manifest = serde_json::json!({
             "schema": 1,
-            "activation_unit": "enzui-agent-org.enzui.Lifecycle.service",
+            "activation_unit": "enzui-agent-dev.enzim.Lifecycle.service",
             "registration": {
-                "app": {"id": "org.enzui.Lifecycle", "name": "Lifecycle", "description": "Fixture", "version": "1"},
+                "app": {"id": "dev.enzim.Lifecycle", "name": "Lifecycle", "description": "Fixture", "version": "1"},
                 "functions": [{"id": "read", "title": "Read", "description": "Read fixture data",
                     "input_schema": {"type": "object"}, "output_schema": {"type": "object"},
                     "risk": "read_only", "allowed_consent": ["once"]}]
@@ -525,15 +525,15 @@ mod tests {
             .unwrap();
             let text = std::fs::read_to_string(&native)
                 .unwrap()
-                .replace("org.enzui.Lifecycle", names);
+                .replace("dev.enzim.Lifecycle", names);
             let path = manifests.join(format!("{id}.json"));
             std::fs::write(&path, text).unwrap();
             // The installation's repository holds the same object.
             std::fs::hard_link(&path, directory.path().join(format!("{id}.object"))).unwrap();
         };
         deploy("org.enzui.Calendar", "org.enzui.Calendar");
-        deploy("org.enzui.Lifecycle", "org.enzui.Lifecycle");
-        deploy("org.enzui.Imposter", "org.enzui.Unclaimed");
+        deploy("dev.enzim.Lifecycle", "dev.enzim.Lifecycle");
+        deploy("dev.enzim.Imposter", "dev.enzim.Unclaimed");
         let mut catalog = catalog.with_flatpak_roots(vec![installation]).unwrap();
         catalog.refresh(&store).unwrap();
         assert_eq!(
@@ -541,8 +541,8 @@ mod tests {
             "enzui-agent-flatpak@org.enzui.Calendar.service"
         );
         assert_eq!(
-            catalog.apps["org.enzui.Lifecycle"].unit,
-            "enzui-agent-org.enzui.Lifecycle.service"
+            catalog.apps["dev.enzim.Lifecycle"].unit,
+            "enzui-agent-dev.enzim.Lifecycle.service"
         );
         assert_eq!(catalog.apps.len(), 2);
     }
@@ -560,14 +560,14 @@ mod tests {
         catalog.refresh(&store).unwrap();
         assert!(catalog.apps.is_empty());
         assert_eq!(
-            store.installed_app_enabled("org.enzui.Lifecycle").unwrap(),
+            store.installed_app_enabled("dev.enzim.Lifecycle").unwrap(),
             Some(false)
         );
         std::fs::remove_file(alias).unwrap();
         catalog.refresh(&store).unwrap();
-        assert!(catalog.apps.contains_key("org.enzui.Lifecycle"));
+        assert!(catalog.apps.contains_key("dev.enzim.Lifecycle"));
         assert_eq!(
-            store.installed_app_enabled("org.enzui.Lifecycle").unwrap(),
+            store.installed_app_enabled("dev.enzim.Lifecycle").unwrap(),
             Some(true)
         );
     }
@@ -575,10 +575,10 @@ mod tests {
     #[test]
     fn skipped_manifest_is_not_reloaded_until_its_stamp_changes() {
         let (_directory, path, store, mut catalog) = fixture();
-        let bad = path.with_file_name("org.enzui.Broken.json");
+        let bad = path.with_file_name("dev.enzim.Broken.json");
         std::fs::write(&bad, b"{").unwrap();
         catalog.refresh(&store).unwrap();
-        assert!(catalog.apps.contains_key("org.enzui.Lifecycle"));
+        assert!(catalog.apps.contains_key("dev.enzim.Lifecycle"));
         let first = catalog.skipped[&bad].clone();
         let signature = catalog.signature.as_ref().map(std::vec::Vec::len);
         assert_eq!(signature, Some(2));
@@ -619,7 +619,7 @@ mod tests {
         assert_eq!(before.modified().unwrap(), after.modified().unwrap());
         catalog.refresh(&store).unwrap();
         assert_eq!(
-            catalog.apps["org.enzui.Lifecycle"].registration.app.name,
+            catalog.apps["dev.enzim.Lifecycle"].registration.app.name,
             "Different"
         );
     }

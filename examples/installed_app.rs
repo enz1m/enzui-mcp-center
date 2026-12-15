@@ -26,7 +26,7 @@ fn registration() -> AppRegistration {
     }).collect();
     AppRegistration {
         app: AppMetadata {
-            id: "org.enzui.LifecycleFixture".into(),
+            id: "dev.enzim.LifecycleFixture".into(),
             name: "Installed fixture".into(),
             description: "Development-only lifecycle qualification".into(),
             version: "1".into(),
@@ -47,7 +47,7 @@ async fn main() -> Result<()> {
             serde_json::to_string_pretty(&InstalledManifest {
                 schema: 1,
                 registration: registration(),
-                activation_unit: "enzui-agent-org.enzui.LifecycleFixture.service".into()
+                activation_unit: "enzui-agent-dev.enzim.LifecycleFixture.service".into()
             })?
         );
         return Ok(());

@@ -19,12 +19,12 @@ use tokio::sync::oneshot;
 use uuid::Uuid;
 
 fn registration() -> AppRegistration {
-    serde_json::from_value(json!({"app":{"id":"org.enzui.Lifecycle","name":"Lifecycle","description":"Fixture","version":"1"},"functions":[{"id":"read","title":"Read","description":"Reads fixture data","input_schema":{"type":"object","properties":{},"additionalProperties":false},"output_schema":{"type":"object"},"risk":"read_only","allowed_consent":["once","session","always"]}]})).unwrap()
+    serde_json::from_value(json!({"app":{"id":"dev.enzim.Lifecycle","name":"Lifecycle","description":"Fixture","version":"1"},"functions":[{"id":"read","title":"Read","description":"Reads fixture data","input_schema":{"type":"object","properties":{},"additionalProperties":false},"output_schema":{"type":"object"},"risk":"read_only","allowed_consent":["once","session","always"]}]})).unwrap()
 }
 fn write_manifest(path: &Path, registration: AppRegistration) {
     let m = InstalledManifest {
         schema: 1,
-        activation_unit: "enzui-agent-org.enzui.Lifecycle.service".into(),
+        activation_unit: "enzui-agent-dev.enzim.Lifecycle.service".into(),
         registration,
     };
     std::fs::write(path, serde_json::to_vec(&m).unwrap()).unwrap();
@@ -68,7 +68,7 @@ async fn offline_discovery_consent_drift_removal_and_reinstall() {
     std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
     let manifests = dir.path().join("manifests");
     std::fs::create_dir(&manifests).unwrap();
-    let manifest = manifests.join("org.enzui.Lifecycle.json");
+    let manifest = manifests.join("dev.enzim.Lifecycle.json");
     write_manifest(&manifest, registration());
     let database = dir.path().join("center.db");
     let socket = dir.path().join("center.sock");
@@ -82,7 +82,7 @@ async fn offline_discovery_consent_drift_removal_and_reinstall() {
     .unwrap()
     .with_installed_apps(vec![manifests.clone()])
     .unwrap();
-    let credential_path = dir.path().join("apps/org.enzui.Lifecycle.credential.json");
+    let credential_path = dir.path().join("apps/dev.enzim.Lifecycle.credential.json");
     let original = std::fs::read(&credential_path).unwrap();
     let (stop, rx) = oneshot::channel();
     let task = tokio::spawn(async move {
@@ -112,7 +112,7 @@ async fn offline_discovery_consent_drift_removal_and_reinstall() {
         &socket,
         &agent,
         AgentOperation::InspectFunction {
-            app_id: "org.enzui.Lifecycle".into(),
+            app_id: "dev.enzim.Lifecycle".into(),
             function_id: "read".into(),
         },
     )
@@ -122,7 +122,7 @@ async fn offline_discovery_consent_drift_removal_and_reinstall() {
         panic!("expected the inspected function");
     };
     let call = |digest| AgentOperation::Invoke {
-        app_id: "org.enzui.Lifecycle".into(),
+        app_id: "dev.enzim.Lifecycle".into(),
         function_id: "read".into(),
         arguments: json!({}),
         idempotency_key: None,
@@ -170,12 +170,12 @@ async fn offline_discovery_consent_drift_removal_and_reinstall() {
     .await
     .unwrap();
     store
-        .set_permission("agent-test", "org.enzui.Lifecycle", "read", true)
+        .set_permission("agent-test", "dev.enzim.Lifecycle", "read", true)
         .unwrap();
     std::fs::remove_file(&manifest).unwrap();
     // Revocation must reach a connected app without another discovery request.
     tokio::time::timeout(std::time::Duration::from_secs(2), async {
-        while store.installed_app_enabled("org.enzui.Lifecycle").unwrap() != Some(false) {
+        while store.installed_app_enabled("dev.enzim.Lifecycle").unwrap() != Some(false) {
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
     })
@@ -185,12 +185,12 @@ async fn offline_discovery_consent_drift_removal_and_reinstall() {
         matches!(request(&socket, &agent, AgentOperation::ListApps { query:None,cursor:None,limit:20 }).await.unwrap(),AgentPayload::Apps { apps,.. } if apps.is_empty())
     );
     assert_eq!(
-        store.installed_app_enabled("org.enzui.Lifecycle").unwrap(),
+        store.installed_app_enabled("dev.enzim.Lifecycle").unwrap(),
         Some(false)
     );
     assert!(
         store
-            .persistent_permission("agent-test", "org.enzui.Lifecycle", "read")
+            .persistent_permission("agent-test", "dev.enzim.Lifecycle", "read")
             .unwrap()
             .is_none()
     );
@@ -211,7 +211,7 @@ async fn offline_discovery_consent_drift_removal_and_reinstall() {
     .with_installed_apps(vec![manifests])
     .unwrap();
     assert_eq!(
-        store.installed_app_enabled("org.enzui.Lifecycle").unwrap(),
+        store.installed_app_enabled("dev.enzim.Lifecycle").unwrap(),
         Some(false)
     );
 }
@@ -220,7 +220,7 @@ async fn offline_discovery_consent_drift_removal_and_reinstall() {
 fn manifests_reject_symlinks_writable_files_wrong_names_and_revoked_reenrollment() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
-    let path = dir.path().join("org.enzui.Lifecycle.json");
+    let path = dir.path().join("dev.enzim.Lifecycle.json");
     write_manifest(&path, registration());
     assert!(enzui_mcp_center::installed::read_manifest(&path).is_ok());
     let alias = dir.path().join("alias.json");
@@ -245,7 +245,7 @@ fn manifests_reject_symlinks_writable_files_wrong_names_and_revoked_reenrollment
         .unwrap();
     Store::open(&database)
         .unwrap()
-        .revoke_credential("org.enzui.Lifecycle")
+        .revoke_credential("dev.enzim.Lifecycle")
         .unwrap();
     // Alias makes the catalog invalid; remove it before testing the enrollment rule.
 
@@ -256,7 +256,7 @@ fn manifests_reject_symlinks_writable_files_wrong_names_and_revoked_reenrollment
     assert!(
         Store::open(&database)
             .unwrap()
-            .credential("org.enzui.Lifecycle", WireRole::App)
+            .credential("dev.enzim.Lifecycle", WireRole::App)
             .unwrap()
             .is_none()
     );
