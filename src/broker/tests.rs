@@ -832,7 +832,21 @@ async fn only_matching_installed_workers_keep_chat_consent_after_exit() {
             fixture.authorize(session, &args).unwrap_err(),
             ConsentDecision::Session,
         );
+        let waiting = Uuid::new_v4();
+        let once = Uuid::new_v4();
+        let before = fixture.authorize(waiting, &args).unwrap_err();
+        fixture.approve(
+            fixture.authorize(once, &args).unwrap_err(),
+            ConsentDecision::Once,
+        );
         fixture.broker.remove_app(&id, app.connection_id).await;
+        let after = fixture.authorize(waiting, &args).unwrap_err();
+        assert_eq!(
+            before.details["request_id"] == after.details["request_id"],
+            trusted
+        );
+        assert_eq!(fixture.authorize(once, &args).is_ok(), trusted);
+        assert!(fixture.authorize(once, &args).is_err());
         assert_eq!(fixture.authorize(session, &args).is_ok(), trusted);
         assert!(fixture.authorize(Uuid::new_v4(), &args).is_err());
     }
