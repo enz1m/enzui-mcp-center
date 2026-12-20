@@ -304,6 +304,7 @@ impl Broker {
         let app_invocation_id = Uuid::new_v4();
         let digest = arguments_digest(&arguments);
         let preview = arguments_preview(&arguments);
+        let target_rule = target::rule(app_id, function_id, preview.as_deref());
         let invocation = Invocation {
             invocation_id: app_invocation_id,
             function_id: function_id.to_owned(),
@@ -397,6 +398,7 @@ impl Broker {
             invocations.insert(
                 invocation_id,
                 PendingInvocation {
+                    target_rule,
                     invocation_id: app_invocation_id,
                     app_id: app_id.to_owned(),
                     function_id: function_id.to_owned(),
@@ -635,15 +637,18 @@ impl Broker {
             function_id: function.id.clone(),
         };
         let specific = target::specific(&key.app_id, &key.function_id);
-        let rule = target::rule(&key.app_id, &key.function_id, preview.as_deref()).filter(|_| {
-            function
-                .required_capabilities
-                .iter()
-                .any(|c| c == "consent.exact-target")
-                && function.risk == crate::protocol::FunctionRisk::Mutating
-                && function.allowed_consent.contains(&ConsentScope::Once)
-        });
-        let allowed = if require_once {
+        let rule = target::rule(&key.app_id, &key.function_id, preview.as_deref());
+        let target_capable = function
+            .required_capabilities
+            .iter()
+            .any(|c| c == "consent.exact-target")
+            && matches!(
+                function.risk,
+                crate::protocol::FunctionRisk::Mutating
+                    | crate::protocol::FunctionRisk::SensitiveRead
+            )
+            && function.allowed_consent.contains(&ConsentScope::Once);
+        let allowed = if require_once || (specific && rule.is_none()) {
             if !function.allowed_consent.contains(&ConsentScope::Once) {
                 return Err(BrokerError::new(
                     "permission_denied",
@@ -651,12 +656,12 @@ impl Broker {
                 ));
             }
             vec![ConsentScope::Once]
-        } else if specific {
-            let mut scopes = vec![ConsentScope::Once];
-            if rule.is_some() {
-                scopes.extend([ConsentScope::Session, ConsentScope::Always]);
-            }
-            scopes
+        } else if specific && target_capable {
+            vec![
+                ConsentScope::Once,
+                ConsentScope::Session,
+                ConsentScope::Always,
+            ]
         } else {
             function.allowed_consent.clone()
         };
@@ -703,7 +708,9 @@ impl Broker {
             return Ok(());
         }
 
-        if !require_once && let Some(id) = &rule {
+        if allowed.contains(&ConsentScope::Always)
+            && let Some(id) = &rule
+        {
             match self
                 .state
                 .store
@@ -728,7 +735,7 @@ impl Broker {
         let session_key = SessionPermissionKey {
             permission: key,
             session_id,
-            arguments: rule.or_else(|| {
+            arguments: rule.clone().or_else(|| {
                 (function.risk == crate::protocol::FunctionRisk::Destructive)
                     .then(|| digest.to_owned())
             }),
@@ -737,7 +744,7 @@ impl Broker {
             return Ok(());
         }
         let once_key = SessionPermissionKey {
-            arguments: Some(digest.to_owned()),
+            arguments: Some(target::once_key(digest, rule.as_deref())),
             ..session_key
         };
         if function.allowed_consent.contains(&ConsentScope::Once)
@@ -793,25 +800,44 @@ impl Broker {
                     "Too many pending consent requests",
                 ));
             }
-            policy.pending.insert(
+            if preview
+                .as_ref()
+                .is_some_and(|p| p.len() > ARGUMENTS_PREVIEW_LIMIT)
+            {
+                return Err(BrokerError::new(
+                    "invalid_arguments",
+                    "The complete change is too large to review. Split it into smaller changes.",
+                ));
+            }
+            let request = PendingConsent {
                 request_id,
-                PendingConsent {
-                    request_id,
-                    agent_id: peer.credential_id.clone(),
-                    agent_name: peer.display_name.clone(),
-                    session_id,
-                    app_id: app.registration.app.id.clone(),
-                    app_name: app.enrolled_name.clone(),
-                    function_id: function.id.clone(),
-                    function_title: function.title.clone(),
-                    function_description: function.description.clone(),
-                    risk: function.risk,
-                    allowed_consent: allowed.clone(),
-                    created_unix_ms: now_unix_ms(),
-                    arguments_sha256: Some(digest.to_owned()),
-                    arguments_preview: preview,
-                },
-            );
+                agent_id: peer.credential_id.clone(),
+                agent_name: peer.display_name.clone(),
+                session_id,
+                app_id: app.registration.app.id.clone(),
+                app_name: app.enrolled_name.clone(),
+                function_id: function.id.clone(),
+                function_title: function.title.clone(),
+                function_description: function.description.clone(),
+                risk: function.risk,
+                allowed_consent: allowed.clone(),
+                created_unix_ms: now_unix_ms(),
+                arguments_sha256: Some(digest.to_owned()),
+                arguments_preview: preview,
+            };
+            let batch = policy
+                .pending
+                .values()
+                .chain(std::iter::once(&request))
+                .collect::<Vec<_>>();
+            if serde_json::to_vec(&batch).map_or(true, |bytes| bytes.len() > MAX_FRAME_BYTES - 1024)
+            {
+                return Err(BrokerError::new(
+                    "broker_busy",
+                    "Finish a pending review before requesting another.",
+                ));
+            }
+            policy.pending.insert(request_id, request);
         }
         self.state.store.audit(
             request_id,

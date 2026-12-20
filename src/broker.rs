@@ -160,6 +160,7 @@ struct RegisteredApp {
 }
 
 struct PendingInvocation {
+    target_rule: Option<String>,
     invocation_id: Uuid,
     app_id: String,
     function_id: String,
@@ -200,27 +201,17 @@ struct SessionPermissionKey {
     arguments: Option<String>,
 }
 
-/// SHA-256 of the arguments as JSON with object keys sorted at every level, so
-/// key order chosen by the agent cannot make an approved call look different.
-/// How much of a call's arguments a consent prompt shows.
-pub(crate) const ARGUMENTS_PREVIEW_LIMIT: usize = 4000;
-
-/// The arguments as a person reads them before allowing a call: pretty JSON,
-/// cut at a character boundary with a marker when too long. `None` for an
-/// empty object (nothing to show).
+// A review must never silently omit the end of a proposed edit. Keep a
+// separate aggregate budget for the complete pending-list control frame.
+pub(crate) const ARGUMENTS_PREVIEW_LIMIT: usize = 256 * 1024;
 pub(crate) fn arguments_preview(arguments: &Value) -> Option<String> {
     if arguments.as_object().is_some_and(serde_json::Map::is_empty) {
         return None;
     }
-    let text = serde_json::to_string_pretty(arguments).ok()?;
-    if text.chars().count() <= ARGUMENTS_PREVIEW_LIMIT {
-        return Some(text);
-    }
-    let mut cut: String = text.chars().take(ARGUMENTS_PREVIEW_LIMIT).collect();
-    cut.push_str("\n…");
-    Some(cut)
+    serde_json::to_string_pretty(arguments).ok()
 }
 
+/// SHA-256 of JSON with object keys sorted at every level.
 fn arguments_digest(arguments: &Value) -> String {
     fn canonical(value: &Value, out: &mut Vec<u8>) {
         match value {

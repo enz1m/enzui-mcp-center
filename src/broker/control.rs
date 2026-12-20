@@ -254,26 +254,48 @@ impl Broker {
                             "Permission state could not be updated",
                         )
                     })?;
-                // Revoke the stored target only, and invalidate live grants
-                // for this function so an older session cannot defeat revocation.
-                let function_id = function_id.split('#').next().unwrap_or_default().to_owned();
+                let (function, rule) = function_id
+                    .split_once('#')
+                    .map_or((function_id.as_str(), None), |(name, _)| {
+                        (name, Some(function_id.as_str()))
+                    });
                 let key = PermissionKey {
                     agent_id,
                     app_id,
-                    function_id,
+                    function_id: function.to_owned(),
                 };
-                policy.once.retain(|session, _| session.permission != key);
-                policy.sessions.retain(|session| session.permission != key);
+                let matches = |candidate: Option<&str>| rule.is_none() || rule == candidate;
+                policy.once.retain(|session, _| {
+                    session.permission != key
+                        || !matches(
+                            session
+                                .arguments
+                                .as_deref()
+                                .and_then(|v| v.split_once('#').map(|(_, target)| target)),
+                        )
+                });
+                policy.sessions.retain(|session| {
+                    session.permission != key || !matches(session.arguments.as_deref())
+                });
                 policy.pending.retain(|_, pending| {
                     pending.agent_id != key.agent_id
                         || pending.app_id != key.app_id
                         || pending.function_id != key.function_id
+                        || !matches(
+                            target::rule(
+                                &key.app_id,
+                                &key.function_id,
+                                pending.arguments_preview.as_deref(),
+                            )
+                            .as_deref(),
+                        )
                 });
                 drop(policy);
                 self.cancel_matching(|pending| {
                     pending.agent_id == key.agent_id
                         && pending.app_id == key.app_id
                         && pending.function_id == key.function_id
+                        && matches(pending.target_rule.as_deref())
                 });
                 Ok(ControlPayload::Revoked)
             }
@@ -369,7 +391,10 @@ impl Broker {
                     .entry(SessionPermissionKey {
                         permission: key,
                         session_id: pending.session_id,
-                        arguments: Some(pending.arguments_sha256.unwrap_or_default()),
+                        arguments: Some(target::once_key(
+                            pending.arguments_sha256.as_deref().unwrap_or_default(),
+                            rule.as_deref(),
+                        )),
                     })
                     .or_default() += 1;
             }
@@ -437,7 +462,10 @@ impl Broker {
                         SessionPermissionKey {
                             permission: key,
                             session_id: pending.session_id,
-                            arguments: Some(pending.arguments_sha256.unwrap_or_default()),
+                            arguments: Some(target::once_key(
+                                pending.arguments_sha256.as_deref().unwrap_or_default(),
+                                rule.as_deref(),
+                            )),
                         },
                         now_unix_ms().saturating_add(DECLINE_COOLDOWN_MS),
                     );

@@ -92,8 +92,10 @@ must be checked against the actual framework and application versions.
 
 SQLite stores enrolled identities, persistent permission rules, function-contract
 digests and metadata-only audit records. Secrets and database files are mode 0600.
-A remembered Settings target rule stores a digest of the normalized arguments
-and a bounded display label (app, folder or setting ID). The broker stores no
+A remembered target rule stores a digest of the normalized subject and a
+bounded label for review and revocation. This can include the setting and value,
+folder and parent, open document identifier, mailbox, review ID, date range,
+app name or a plain HTTPS address without query or fragment. The broker stores no
 full argument object, output, response/error text, schema or client metadata. Audit records carry a request UUID for lifecycle correlation,
 not invocation content. The authenticated control API provides bounded history,
 credential-metadata and permission reads for Settings. Audit alone is pruned to 30 days /

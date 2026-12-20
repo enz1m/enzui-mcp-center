@@ -207,6 +207,7 @@ fn stale_guard_cannot_cancel_a_replacement_using_the_same_request_id() {
     broker.state.invocations.lock().unwrap().insert(
         request_id,
         PendingInvocation {
+            target_rule: None,
             invocation_id: new_id,
             app_id: "app".into(),
             function_id: "function".into(),
@@ -562,7 +563,7 @@ async fn a_consent_request_shows_the_arguments_it_is_for() {
     );
     let long = json!({"text": "x".repeat(20_000)});
     let preview = arguments_preview(&long).unwrap();
-    assert!(preview.chars().count() <= ARGUMENTS_PREVIEW_LIMIT + 2 && preview.ends_with('…'));
+    assert_eq!(serde_json::from_str::<Value>(&preview).unwrap(), long);
     assert_eq!(arguments_preview(&json!({})), None);
 }
 
@@ -629,9 +630,23 @@ async fn oversized_app_message_is_refused_before_consuming_consent() {
     let session = Uuid::new_v4();
     // Fits an agent frame, but not once the broker adds its invocation envelope.
     let arguments = json!({"text": "x".repeat(MAX_FRAME_BYTES - 32)});
-    fixture.approve(
-        fixture.authorize(session, &arguments).unwrap_err(),
-        ConsentDecision::Once,
+    // A new review of this size is refused. Seed an exact grant directly
+    // to exercise the separate, later transport boundary.
+    assert_eq!(
+        fixture.authorize(session, &arguments).unwrap_err().code,
+        "invalid_arguments"
+    );
+    fixture.broker.policy().unwrap().once.insert(
+        SessionPermissionKey {
+            permission: PermissionKey {
+                agent_id: fixture.peer.credential_id.clone(),
+                app_id: "dev.enzim.Mail".into(),
+                function_id: "list_emails".into(),
+            },
+            session_id: session,
+            arguments: Some(arguments_digest(&arguments)),
+        },
+        1,
     );
     let error = fixture
         .broker
@@ -908,4 +923,163 @@ async fn outside_content_can_require_once_despite_an_existing_allow() {
     fixture.approve(error, ConsentDecision::Once);
     review().unwrap();
     assert!(review().is_err());
+}
+
+#[test]
+fn remembered_actions_have_distinct_visible_subjects() {
+    for (app, function, a, b) in [
+        (
+            "Files",
+            "open_folder",
+            json!({"parent":"~/Work","name":"Notes"}),
+            json!({"parent":"~/Home","name":"Notes"}),
+        ),
+        (
+            "Text",
+            "read_document",
+            json!({"document_id":"Notes · 1"}),
+            json!({"document_id":"Notes · 2"}),
+        ),
+        (
+            "Text",
+            "switch_document",
+            json!({"document_id":"A"}),
+            json!({"document_id":"B"}),
+        ),
+        (
+            "Settings",
+            "settings.change",
+            json!({"id":"notifications/dnd","value":true}),
+            json!({"id":"notifications/dnd","value":false}),
+        ),
+        (
+            "Mail",
+            "list_messages",
+            json!({"mailbox":"inbox"}),
+            json!({"mailbox":"sent"}),
+        ),
+        (
+            "Calendar",
+            "list_events",
+            json!({"from":"2026-01-01","to":"2026-01-02"}),
+            json!({"from":"2026-01-01","to":"2026-01-03"}),
+        ),
+    ] {
+        let rule = |args: &Value| {
+            target::rule(
+                &format!("dev.enzim.{app}"),
+                function,
+                arguments_preview(args).as_deref(),
+            )
+            .unwrap()
+        };
+        let (first, second) = (rule(&a), rule(&b));
+        assert_ne!(first.splitn(3, '#').nth(2), second.splitn(3, '#').nth(2));
+        if function == "list_messages" {
+            assert_eq!(first, rule(&json!({"mailbox":"inbox","offset":20})));
+        }
+    }
+    assert!(
+        target::rule(
+            "dev.enzim.Files",
+            "open_folder",
+            Some(r#"{"name":"Notes"}"#)
+        )
+        .is_none()
+    );
+}
+
+#[tokio::test]
+async fn forget_one_target_preserves_other_live_decisions() {
+    let mut contract = sample_registration();
+    contract.app.id = "dev.enzim.Settings".into();
+    let f = &mut contract.functions[0];
+    f.id = "settings.change".into();
+    f.risk = crate::protocol::FunctionRisk::Mutating;
+    f.allowed_consent = vec![ConsentScope::Once];
+    f.required_capabilities = vec!["consent.exact-target".into()];
+    let fixture = consent_fixture(contract).await;
+    let enabled = json!({"id":"notifications/dnd","value":true});
+    let disabled = json!({"id":"notifications/dnd","value":false});
+    let session = Uuid::new_v4();
+    let once = Uuid::new_v4();
+    let pending = Uuid::new_v4();
+    fixture.approve(
+        fixture.authorize(session, &disabled).unwrap_err(),
+        ConsentDecision::Session,
+    );
+    fixture.approve(
+        fixture.authorize(once, &disabled).unwrap_err(),
+        ConsentDecision::Once,
+    );
+    let outstanding = fixture.authorize(pending, &disabled).unwrap_err();
+    fixture.approve(
+        fixture.authorize(session, &enabled).unwrap_err(),
+        ConsentDecision::Always,
+    );
+    let rules = fixture.broker.state.store.list_permissions().unwrap();
+    let key = rules[0].function_id.clone();
+    assert!(key.ends_with("notifications/dnd = true"));
+    fixture
+        .broker
+        .process_control(ControlRequest::RevokePermission {
+            agent_id: fixture.peer.credential_id.clone(),
+            app_id: "dev.enzim.Settings".into(),
+            function_id: key,
+        })
+        .await
+        .unwrap();
+    fixture.authorize(session, &disabled).unwrap();
+    fixture.authorize(once, &disabled).unwrap();
+    fixture.approve(outstanding, ConsentDecision::Once);
+    assert!(fixture.authorize(session, &enabled).is_err());
+}
+
+#[tokio::test]
+async fn an_edit_is_fully_reviewable_or_refused() {
+    let fixture = consent_fixture(sample_registration()).await;
+    let session = Uuid::new_v4();
+    let long = json!({"text":format!("{}END","é".repeat(8000))});
+    let error = fixture.authorize(session, &long).unwrap_err();
+    assert_eq!(error.code, "permission_required");
+    let policy = fixture.broker.policy().unwrap();
+    let shown = policy
+        .pending
+        .values()
+        .next()
+        .unwrap()
+        .arguments_preview
+        .as_deref()
+        .unwrap();
+    assert_eq!(serde_json::from_str::<Value>(shown).unwrap(), long);
+    drop(policy);
+    assert_eq!(
+        fixture
+            .authorize(
+                session,
+                &json!({"text":"x".repeat(ARGUMENTS_PREVIEW_LIMIT+1)})
+            )
+            .unwrap_err()
+            .code,
+        "invalid_arguments"
+    );
+}
+
+#[test]
+fn browser_grants_never_follow_tab_ids_or_store_query_strings() {
+    let rule = |s: &str| target::rule("dev.enzim.Browser", "new_page", Some(s));
+    assert_ne!(
+        rule(r#"{"url":"https://example.com/a"}"#),
+        rule(r#"{"url":"https://example.com/b"}"#)
+    );
+    assert!(rule(r#"{"url":"https://example.com/?private"}"#).is_none());
+    assert!(target::specific("dev.enzim.Browser", "take_snapshot"));
+    assert!(
+        target::rule(
+            "dev.enzim.Browser",
+            "take_snapshot",
+            Some(r#"{"page_id":1}"#)
+        )
+        .is_none()
+    );
 }

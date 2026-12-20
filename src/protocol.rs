@@ -554,7 +554,7 @@ pub struct PendingConsent {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub arguments_sha256: Option<String>,
     /// The call's arguments as the consent prompt shows them: pretty JSON,
-    /// cut at `ARGUMENTS_PREVIEW_LIMIT` characters. Only the control role
+    /// complete or refused before prompting. Only the control role
     /// (the person's own consent UI) receives pending requests.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub arguments_preview: Option<String>,

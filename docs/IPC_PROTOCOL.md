@@ -146,8 +146,8 @@ current requests and a `version` as soon as the pending set differs from
 remains for one-off reads. Each pending request carries `arguments_sha256`, the
 digest of the arguments a `once` approval (and a `session` approval of a
 `destructive` function) is bound to, and `arguments_preview`: those arguments as
-pretty JSON (absent for an empty object), cut at 4000 characters with a trailing
-`…`, so the consent prompt can show what is being allowed. Only the control role
+complete pretty JSON (absent for an empty object), limited to 256 KiB. Larger
+requests that would need a prompt are refused before approval. Only the control role
 receives pending requests; the audit log still never stores arguments.
 A `deny` decision is remembered briefly: the same agent session retrying the same
 function with the same arguments within 60 s gets `permission_denied` instead of a
@@ -208,6 +208,12 @@ dialog is the single review surface for broker calls.
 Settings can advertise `consent.exact-target` on `desktop.open` and
 `settings.change`. Older brokers see only Once. A supporting broker binds
 remembered grants to the argument digest (empty launch folder equals absent).
-A persisted permission includes a bounded app, folder or setting label.
+Files supplies the parent from current_folder and rechecks it at execution.
+Text uses a document identifier scoped to the editor instance. Inserting text
+requires an exact active document and a fresh decision. These apps advertise
+Once plus the same capability so old brokers cannot broaden consent.
+Mail scopes paging by mailbox. Calendar scopes queries by date range.
+Browser targets without stable identities, including numeric page handles,
+require one-time review. Persistent selectors include a bounded subject label.
 Pass its entire function key back unchanged for revocation. Render the
 function label for people. The audit history contains no argument previews.
