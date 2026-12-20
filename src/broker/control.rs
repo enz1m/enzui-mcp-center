@@ -254,6 +254,9 @@ impl Broker {
                             "Permission state could not be updated",
                         )
                     })?;
+                // Revoke the stored target only, and invalidate live grants
+                // for this function so an older session cannot defeat revocation.
+                let function_id = function_id.split('#').next().unwrap_or_default().to_owned();
                 let key = PermissionKey {
                     agent_id,
                     app_id,
@@ -349,6 +352,11 @@ impl Broker {
             app_id: pending.app_id.clone(),
             function_id: pending.function_id.clone(),
         };
+        let rule = target::rule(
+            &key.app_id,
+            &key.function_id,
+            pending.arguments_preview.as_deref(),
+        );
         let cancel_key = (decision == ConsentDecision::Never).then(|| key.clone());
         match decision {
             ConsentDecision::Once => {
@@ -373,8 +381,10 @@ impl Broker {
                 policy.sessions.insert(SessionPermissionKey {
                     permission: key,
                     session_id: pending.session_id,
-                    arguments: (pending.risk == crate::protocol::FunctionRisk::Destructive)
-                        .then(|| pending.arguments_sha256.unwrap_or_default()),
+                    arguments: rule.or_else(|| {
+                        (pending.risk == crate::protocol::FunctionRisk::Destructive)
+                            .then(|| pending.arguments_sha256.unwrap_or_default())
+                    }),
                 });
             }
             ConsentDecision::Always => {
@@ -384,7 +394,7 @@ impl Broker {
                     .set_permission(
                         &pending.agent_id,
                         &pending.app_id,
-                        &pending.function_id,
+                        rule.as_deref().unwrap_or(&pending.function_id),
                         true,
                     )
                     .map_err(|_| {

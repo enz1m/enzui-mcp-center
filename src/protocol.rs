@@ -353,6 +353,8 @@ pub enum AgentOperation {
         timeout_ms: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_manifest: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        require_once: bool,
     },
     CancelInvocation {
         invocation_id: Uuid,

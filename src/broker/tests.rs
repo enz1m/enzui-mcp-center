@@ -353,6 +353,7 @@ async fn full_commit_ledger_refuses_before_once_consumption_or_dispatch() {
             None,
             1000,
             None,
+            false,
         )
         .await
         .unwrap_err();
@@ -447,6 +448,7 @@ impl ConsentFixture {
             &arguments_digest(arguments),
             arguments_preview(arguments),
             true,
+            false,
         )
     }
 
@@ -643,6 +645,7 @@ async fn oversized_app_message_is_refused_before_consuming_consent() {
             None,
             1000,
             None,
+            false,
         )
         .await
         .unwrap_err();
@@ -818,4 +821,91 @@ async fn only_matching_installed_workers_keep_chat_consent_after_exit() {
         assert_eq!(fixture.authorize(session, &args).is_ok(), trusted);
         assert!(fixture.authorize(Uuid::new_v4(), &args).is_err());
     }
+}
+
+#[tokio::test]
+async fn settings_launch_grants_are_never_function_wide() {
+    for decision in [ConsentDecision::Session, ConsentDecision::Always] {
+        let mut contract = sample_registration();
+        contract.app.id = "dev.enzim.Settings".into();
+        let f = &mut contract.functions[0];
+        f.id = "desktop.open".into();
+        f.risk = crate::protocol::FunctionRisk::Mutating;
+        f.allowed_consent = vec![ConsentScope::Once];
+        f.required_capabilities = vec!["consent.exact-target".into()];
+        let fixture = consent_fixture(contract).await;
+        let session = Uuid::new_v4();
+        let calendar = json!({"app":"Calendar"});
+        fixture.approve(fixture.authorize(session, &calendar).unwrap_err(), decision);
+        fixture
+            .authorize(session, &json!({"app":"Calendar","folder":""}))
+            .unwrap();
+        assert_eq!(
+            fixture.authorize(Uuid::new_v4(), &calendar).is_ok(),
+            decision == ConsentDecision::Always
+        );
+        assert!(fixture.authorize(session, &json!({"app":"Mail"})).is_err());
+        let docs = json!({"app":"Files","folder":"Documents"});
+        fixture.approve(fixture.authorize(session, &docs).unwrap_err(), decision);
+        fixture.authorize(session, &docs).unwrap();
+        assert!(
+            fixture
+                .authorize(session, &json!({"app":"Files","folder":"Downloads"}))
+                .is_err()
+        );
+        if decision == ConsentDecision::Always {
+            let store = &fixture.broker.state.store;
+            let rules = store.list_permissions().unwrap();
+            assert_eq!(rules.len(), 2);
+            let id = &rules
+                .iter()
+                .find(|r| r.function_id.ends_with("#Calendar"))
+                .unwrap()
+                .function_id;
+            store
+                .revoke_permission(&fixture.peer.credential_id, "dev.enzim.Settings", id)
+                .unwrap();
+            assert!(fixture.authorize(session, &calendar).is_err());
+            fixture.authorize(session, &docs).unwrap();
+            store
+                .observe_contracts(
+                    "dev.enzim.Settings",
+                    &[("desktop.open".into(), "new".into())],
+                )
+                .unwrap();
+            assert!(fixture.authorize(session, &docs).is_err());
+        }
+    }
+}
+
+#[tokio::test]
+async fn outside_content_can_require_once_despite_an_existing_allow() {
+    let mut contract = sample_registration();
+    contract.functions[0].allowed_consent = vec![ConsentScope::Once, ConsentScope::Always];
+    let fixture = consent_fixture(contract).await;
+    let session = Uuid::new_v4();
+    let args = json!({"limit":1});
+    fixture.approve(
+        fixture.authorize(session, &args).unwrap_err(),
+        ConsentDecision::Always,
+    );
+    fixture.authorize(session, &args).unwrap();
+    let review = || {
+        fixture.broker.authorize(
+            Uuid::new_v4(),
+            &fixture.peer,
+            session,
+            &fixture.app,
+            &fixture.app.registration.functions[0],
+            &arguments_digest(&args),
+            arguments_preview(&args),
+            true,
+            true,
+        )
+    };
+    let error = review().unwrap_err();
+    assert_eq!(error.details["allowed_consent"], json!(["once"]));
+    fixture.approve(error, ConsentDecision::Once);
+    review().unwrap();
+    assert!(review().is_err());
 }

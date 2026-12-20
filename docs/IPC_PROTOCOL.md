@@ -197,3 +197,17 @@ The control role can read all reports. Each agent can query only its own
 reports using `commit_reports` on `enzui_apps`, with a page size of 1 through
 100. This parameter is mutually exclusive with app discovery parameters. The
 wire message types are in [commit_reports.rs](../src/commit_reports.rs).
+
+## Target consent and fresh review
+
+An invocation may specify `require_once: true` to require one-shot review even
+when a session or persistent allow exists. Deny rules still apply. The Assistant
+uses this for turns influenced by outside content. The authenticated broker
+dialog is the single review surface for broker calls.
+
+Settings can advertise `consent.exact-target` on `desktop.open` and
+`settings.change`. Older brokers see only Once. A supporting broker binds
+remembered grants to the argument digest (empty launch folder equals absent).
+A persisted permission includes a bounded app, folder or setting label.
+Pass its entire function key back unchanged for revocation. Render the
+function label for people. The audit history contains no argument previews.

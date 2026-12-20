@@ -127,6 +127,7 @@ async fn offline_discovery_consent_drift_removal_and_reinstall() {
         arguments: json!({}),
         idempotency_key: None,
         timeout_ms: 1000,
+        require_once: false,
         expected_manifest: Some(digest),
     };
     assert_eq!(

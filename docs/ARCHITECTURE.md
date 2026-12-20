@@ -92,8 +92,9 @@ must be checked against the actual framework and application versions.
 
 SQLite stores enrolled identities, persistent permission rules, function-contract
 digests and metadata-only audit records. Secrets and database files are mode 0600.
-Arguments, outputs, response/error text, schemas and client metadata are never
-persisted or logged. Audit records carry a request UUID for lifecycle correlation,
+A remembered Settings target rule stores a digest of the normalized arguments
+and a bounded display label (app, folder or setting ID). The broker stores no
+full argument object, output, response/error text, schema or client metadata. Audit records carry a request UUID for lifecycle correlation,
 not invocation content. The authenticated control API provides bounded history,
 credential-metadata and permission reads for Settings. Audit alone is pruned to 30 days /
 10,000 rows both during operation and at startup. Credentials, persistent rules,

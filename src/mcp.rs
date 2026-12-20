@@ -166,6 +166,9 @@ pub struct CallParams {
     pub idempotency_key: Option<String>,
     /// Manifest fingerprint returned by enzui_function.
     pub expected_manifest: Option<String>,
+    /// Request a fresh review even when the agent has remembered access.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub require_once: bool,
     /// Deadline in milliseconds, from 1 to 120000. Defaults to 30000.
     #[schemars(range(min = 1, max = 120000))]
     pub timeout_ms: Option<u64>,
@@ -427,6 +430,7 @@ impl EnzuiMcpServer {
                     idempotency_key: params.idempotency_key,
                     timeout_ms,
                     expected_manifest: params.expected_manifest,
+                    require_once: params.require_once,
                 },
                 &context,
             )

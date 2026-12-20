@@ -2,6 +2,7 @@
 
 mod agent;
 mod control;
+mod target;
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::future::Future;
@@ -505,6 +506,7 @@ impl Broker {
         function_id: &str,
         arguments: &Value,
         timeout_ms: u64,
+        require_once: bool,
     ) -> Result<(), BrokerError> {
         if self.state.apps.read().await.contains_key(app_id) {
             return Ok(());
@@ -525,6 +527,7 @@ impl Broker {
             &arguments_digest(arguments),
             arguments_preview(arguments),
             false,
+            require_once,
         )?;
         let _admission = self
             .cold_calls

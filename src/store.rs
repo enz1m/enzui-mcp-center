@@ -455,7 +455,7 @@ impl Store {
         for (function_id, digest) in contracts {
             if old.get(function_id) != Some(digest) {
                 transaction.execute(
-                    "DELETE FROM permissions WHERE app_id=?1 AND function_id=?2 AND allowed=1",
+                    "DELETE FROM permissions WHERE app_id=?1 AND (function_id=?2 OR substr(function_id,1,length(?2)+1)=?2||'#') AND allowed=1",
                     params![app_id, function_id],
                 )?;
                 transaction.execute("INSERT INTO function_contracts(app_id,function_id,digest) VALUES(?1,?2,?3) ON CONFLICT(app_id,function_id) DO UPDATE SET digest=excluded.digest", params![app_id, function_id, digest])?;
@@ -470,7 +470,7 @@ impl Store {
                 params![app_id, function_id],
             )?;
             transaction.execute(
-                "DELETE FROM permissions WHERE app_id=?1 AND function_id=?2 AND allowed=1",
+                "DELETE FROM permissions WHERE app_id=?1 AND (function_id=?2 OR substr(function_id,1,length(?2)+1)=?2||'#') AND allowed=1",
                 params![app_id, function_id],
             )?;
         }

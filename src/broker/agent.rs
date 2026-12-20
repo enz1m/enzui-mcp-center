@@ -102,6 +102,7 @@ impl Broker {
                 idempotency_key,
                 timeout_ms,
                 expected_manifest,
+                require_once,
             } => {
                 if let Some(expected) = &expected_manifest {
                     let apps = self.catalog_apps().await;
@@ -120,6 +121,7 @@ impl Broker {
                     idempotency_key,
                     timeout_ms,
                     expected_manifest.as_deref(),
+                    require_once,
                 )
                 .await
             }
@@ -245,6 +247,7 @@ impl Broker {
         idempotency_key: Option<String>,
         timeout_ms: u64,
         expected_manifest: Option<&str>,
+        require_once: bool,
     ) -> Result<AgentPayload, BrokerError> {
         if !(1..=120_000).contains(&timeout_ms)
             || idempotency_key
@@ -266,6 +269,7 @@ impl Broker {
             function_id,
             &arguments,
             timeout_ms,
+            require_once,
         )
         .await?;
         let timeout_ms = timeout_ms.saturating_sub(started.elapsed().as_millis() as u64);
@@ -362,6 +366,7 @@ impl Broker {
                 &digest,
                 preview,
                 true,
+                require_once,
             )?;
             if let Some(ledger) = commits.as_mut() {
                 ledger
@@ -593,6 +598,7 @@ impl Broker {
         digest: &str,
         preview: Option<String>,
         consume_once: bool,
+        require_once: bool,
     ) -> Result<(), BrokerError> {
         self.require_active(peer)?;
         if self
@@ -628,13 +634,39 @@ impl Broker {
             app_id: app.registration.app.id.clone(),
             function_id: function.id.clone(),
         };
+        let specific = target::specific(&key.app_id, &key.function_id);
+        let rule = target::rule(&key.app_id, &key.function_id, preview.as_deref()).filter(|_| {
+            function
+                .required_capabilities
+                .iter()
+                .any(|c| c == "consent.exact-target")
+                && function.risk == crate::protocol::FunctionRisk::Mutating
+                && function.allowed_consent.contains(&ConsentScope::Once)
+        });
+        let allowed = if require_once {
+            if !function.allowed_consent.contains(&ConsentScope::Once) {
+                return Err(BrokerError::new(
+                    "permission_denied",
+                    "The app cannot offer one-time consent",
+                ));
+            }
+            vec![ConsentScope::Once]
+        } else if specific {
+            let mut scopes = vec![ConsentScope::Once];
+            if rule.is_some() {
+                scopes.extend([ConsentScope::Session, ConsentScope::Always]);
+            }
+            scopes
+        } else {
+            function.allowed_consent.clone()
+        };
         let mut policy = self.policy()?;
         match self
             .state
             .store
             .persistent_permission(&key.agent_id, &key.app_id, &key.function_id)
         {
-            Ok(Some(true)) if function.allowed_consent.contains(&ConsentScope::Always) => {
+            Ok(Some(true)) if !specific && allowed.contains(&ConsentScope::Always) => {
                 return Ok(());
             }
             Ok(Some(true)) => {}
@@ -671,15 +703,37 @@ impl Broker {
             return Ok(());
         }
 
+        if !require_once && let Some(id) = &rule {
+            match self
+                .state
+                .store
+                .persistent_permission(&key.agent_id, &key.app_id, id)
+            {
+                Ok(Some(true)) => return Ok(()),
+                Ok(Some(false)) => {
+                    return Err(BrokerError::new(
+                        "permission_denied",
+                        "This target was denied",
+                    ));
+                }
+                Ok(None) => (),
+                Err(_) => {
+                    return Err(BrokerError::new(
+                        "policy_unavailable",
+                        "Permission state could not be read",
+                    ));
+                }
+            }
+        }
         let session_key = SessionPermissionKey {
             permission: key,
             session_id,
-            arguments: (function.risk == crate::protocol::FunctionRisk::Destructive)
-                .then(|| digest.to_owned()),
+            arguments: rule.or_else(|| {
+                (function.risk == crate::protocol::FunctionRisk::Destructive)
+                    .then(|| digest.to_owned())
+            }),
         };
-        if function.allowed_consent.contains(&ConsentScope::Session)
-            && policy.sessions.contains(&session_key)
-        {
+        if allowed.contains(&ConsentScope::Session) && policy.sessions.contains(&session_key) {
             return Ok(());
         }
         let once_key = SessionPermissionKey {
@@ -724,7 +778,8 @@ impl Broker {
             {
                 return true;
             }
-            let same = pending.arguments_sha256.as_deref() == Some(digest);
+            let same = pending.arguments_sha256.as_deref() == Some(digest)
+                && pending.allowed_consent == allowed;
             if same {
                 existing = Some(pending.request_id);
             }
@@ -751,7 +806,7 @@ impl Broker {
                     function_title: function.title.clone(),
                     function_description: function.description.clone(),
                     risk: function.risk,
-                    allowed_consent: function.allowed_consent.clone(),
+                    allowed_consent: allowed.clone(),
                     created_unix_ms: now_unix_ms(),
                     arguments_sha256: Some(digest.to_owned()),
                     arguments_preview: preview,
@@ -771,7 +826,7 @@ impl Broker {
         )
         .detail("request_id", request_id.to_string())
         .detail("risk", json!(function.risk))
-        .detail("allowed_consent", json!(function.allowed_consent)))
+        .detail("allowed_consent", json!(allowed)))
     }
 
     pub(super) fn check_rate_limit(&self, agent_id: &str) -> Result<(), BrokerError> {
