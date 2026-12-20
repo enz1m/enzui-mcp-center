@@ -279,14 +279,14 @@ impl Broker {
                 })
             });
             apps.remove(app_id);
-            if let Ok(mut policy) = self.policy() {
-                if !installed {
-                    policy.once.retain(|key, _| key.permission.app_id != app_id);
-                    policy
-                        .sessions
-                        .retain(|key| key.permission.app_id != app_id);
-                    policy.pending.retain(|_, pending| pending.app_id != app_id);
-                }
+            if let Ok(mut policy) = self.policy()
+                && !installed
+            {
+                policy.once.retain(|key, _| key.permission.app_id != app_id);
+                policy
+                    .sessions
+                    .retain(|key| key.permission.app_id != app_id);
+                policy.pending.retain(|_, pending| pending.app_id != app_id);
             }
         }
     }
