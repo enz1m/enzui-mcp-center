@@ -781,3 +781,41 @@ async fn wait_pending_returns_the_unchanged_set_when_its_timeout_passes() {
     assert_eq!(version, empty);
     assert!(started.elapsed() >= Duration::from_millis(120));
 }
+
+#[tokio::test]
+async fn only_matching_installed_workers_keep_chat_consent_after_exit() {
+    for trusted in [false, true] {
+        let mut contract = sample_registration();
+        contract.functions[0].allowed_consent = vec![ConsentScope::Once, ConsentScope::Session];
+        let mut fixture = consent_fixture(contract).await;
+        let app = &fixture.app;
+        let id = app.registration.app.id.clone();
+        let mut entry = crate::installed::InstalledApp {
+            registration: Arc::clone(&app.registration),
+            validators: Arc::clone(&app.validators),
+            unit: format!("enzui-agent-{id}.service"),
+            secret_digest: app.secret_digest,
+        };
+        if !trusted {
+            entry.secret_digest[0] ^= 1;
+        }
+        fixture.broker = fixture.broker.with_installed_apps(vec![]).unwrap();
+        *fixture
+            .broker
+            .installed
+            .as_ref()
+            .unwrap()
+            .apps
+            .lock()
+            .unwrap() = Arc::new(BTreeMap::from([(id.clone(), entry)]));
+        let session = Uuid::new_v4();
+        let args = json!({"limit":1});
+        fixture.approve(
+            fixture.authorize(session, &args).unwrap_err(),
+            ConsentDecision::Session,
+        );
+        fixture.broker.remove_app(&id, app.connection_id).await;
+        assert_eq!(fixture.authorize(session, &args).is_ok(), trusted);
+        assert!(fixture.authorize(Uuid::new_v4(), &args).is_err());
+    }
+}

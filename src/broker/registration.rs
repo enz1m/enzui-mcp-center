@@ -266,12 +266,26 @@ impl Broker {
             .get(app_id)
             .is_some_and(|app| app.connection_id == connection_id)
         {
+            // Installed workers exit when idle. Their catalog and credential
+            // still identify the same app until refresh or revocation.
+            let installed = self.installed_apps().is_some_and(|catalog| {
+                catalog.get(app_id).is_some_and(|entry| {
+                    let live = &apps[app_id];
+                    entry.secret_digest == live.secret_digest
+                        && serde_json::to_vec(entry.registration.as_ref()).is_ok_and(|expected| {
+                            serde_json::to_vec(live.registration.as_ref())
+                                .is_ok_and(|actual| actual == expected)
+                        })
+                })
+            });
             apps.remove(app_id);
             if let Ok(mut policy) = self.policy() {
                 policy.once.retain(|key, _| key.permission.app_id != app_id);
-                policy
-                    .sessions
-                    .retain(|key| key.permission.app_id != app_id);
+                if !installed {
+                    policy
+                        .sessions
+                        .retain(|key| key.permission.app_id != app_id);
+                }
                 policy.pending.retain(|_, pending| pending.app_id != app_id);
             }
         }

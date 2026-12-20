@@ -104,8 +104,11 @@ and the private per-user state directory. This is filesystem protection rather
 than application-level encryption and does not strengthen the documented same-UID
 boundary. See `docs/ACTIVITY_HISTORY.md`.
 
-Session/once grants and pending requests live only in daemon memory and disappear
-on restart or app disconnect. Pending requests expire after ten minutes. Changed
+Session grants, once grants and pending requests live only in daemon memory.
+App disconnect clears pending requests and once grants. Session grants survive
+idle worker exit only for an installed app with the same credential and catalog.
+Ending the session, replacing the contract, revoking the credential or restarting
+the broker clears those grants. Pending requests expire after ten minutes. Changed
 function contracts invalidate persistent allows, not denies. Revocation clears
 ephemeral grants and requests cancellation of affected live calls.
 
