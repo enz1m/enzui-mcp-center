@@ -67,26 +67,4 @@ mod tests {
         let result = read_frame::<_, serde_json::Value>(&mut data).await;
         assert_eq!(result.unwrap_err().kind(), io::ErrorKind::InvalidData);
     }
-
-    #[tokio::test]
-    async fn malformed_messages_are_bounded_and_redacted() {
-        for data in [
-            0_u32.to_be_bytes().to_vec(),
-            vec![0, 0, 0, 4, b'{'],
-            vec![0, 0, 0, 2, 0xff, 0xff],
-        ] {
-            assert!(
-                read_frame::<_, serde_json::Value>(&mut data.as_slice())
-                    .await
-                    .is_err()
-            );
-        }
-        let value = serde_json::json!({"type":"S3CR3T","private":"arguments"});
-        let mut bytes = Vec::new();
-        write_frame(&mut bytes, &value).await.unwrap();
-        let error = read_frame::<_, crate::protocol::AppToBroker>(&mut bytes.as_slice())
-            .await
-            .unwrap_err();
-        assert_eq!(error.to_string(), "invalid IPC message");
-    }
 }

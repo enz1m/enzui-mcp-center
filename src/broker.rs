@@ -885,9 +885,5 @@ use validation::validate_compiled;
 pub(crate) use validation::validate_identifier;
 use validation::validate_operation;
 pub(crate) use validation::validate_registration;
-#[cfg(test)]
-use validation::validate_schema;
-#[cfg(test)]
-use validation::validate_value;
 
 mod registration;

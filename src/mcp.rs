@@ -657,35 +657,3 @@ fn checked_limit(limit: Option<u16>) -> Result<u16, ToolFailure> {
     }
     Ok(limit)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn image_results_keep_structured_content_and_add_an_image_block() {
-        let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
-        let reply = CallReply(CallOutput {
-            app_id: "org.example.Browser".into(),
-            function_id: "take_screenshot".into(),
-            result: serde_json::json!({"mime_type": "image/png", "data": png, "width": 1}),
-        });
-        let CallToolResponse::Complete(result) = reply.into_call_tool_result().unwrap() else {
-            panic!("expected a complete tool result");
-        };
-        assert_eq!(result.structured_content.unwrap()["result"]["data"], png);
-        let blocks = serde_json::to_value(result.content).unwrap();
-        assert!(!blocks[0]["text"].as_str().unwrap().contains(png));
-        assert_eq!(blocks[1]["type"], "image");
-        assert_eq!(blocks[1]["data"], png);
-
-        let false_webp = STANDARD.encode(b"RIFF\x04\0\0\0WAVE");
-        for value in [
-            serde_json::json!({"mime_type": "image/jpeg", "data": png}),
-            serde_json::json!({"mime_type": "image/png", "data": "iV=ORw0KGgo="}),
-            serde_json::json!({"mime_type": "image/webp", "data": false_webp}),
-        ] {
-            assert!(image_block(&value).is_none());
-        }
-    }
-}

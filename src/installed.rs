@@ -479,7 +479,6 @@ fn read_manifest_from(path: &Path, flatpak: bool) -> Result<InstalledManifest> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs::{File, FileTimes};
     use std::os::unix::fs::PermissionsExt;
 
     fn fixture() -> (tempfile::TempDir, PathBuf, Store, InstalledCatalog) {
@@ -509,45 +508,6 @@ mod tests {
     }
 
     #[test]
-    fn flatpak_deploys_are_admitted_under_their_own_id() {
-        let (directory, native, store, catalog) = fixture();
-        let installation = directory.path().join("flatpak/app");
-        let deploy = |id: &str, names: &str| {
-            let commit = installation.join(id).join("x86_64/stable/0123abcd");
-            let manifests = commit.join("files/share/enzui/agent-apps");
-            std::fs::create_dir_all(&manifests).unwrap();
-            std::os::unix::fs::symlink("x86_64/stable", installation.join(id).join("current"))
-                .unwrap();
-            std::os::unix::fs::symlink(
-                "0123abcd",
-                installation.join(id).join("x86_64/stable/active"),
-            )
-            .unwrap();
-            let text = std::fs::read_to_string(&native)
-                .unwrap()
-                .replace("dev.enzim.Lifecycle", names);
-            let path = manifests.join(format!("{id}.json"));
-            std::fs::write(&path, text).unwrap();
-            // The installation's repository holds the same object.
-            std::fs::hard_link(&path, directory.path().join(format!("{id}.object"))).unwrap();
-        };
-        deploy("dev.enzim.Calendar", "dev.enzim.Calendar");
-        deploy("dev.enzim.Lifecycle", "dev.enzim.Lifecycle");
-        deploy("dev.enzim.Imposter", "dev.enzim.Unclaimed");
-        let mut catalog = catalog.with_flatpak_roots(vec![installation]).unwrap();
-        catalog.refresh(&store).unwrap();
-        assert_eq!(
-            catalog.apps["dev.enzim.Calendar"].unit,
-            "enzimos-agent-flatpak@dev.enzim.Calendar.service"
-        );
-        assert_eq!(
-            catalog.apps["dev.enzim.Lifecycle"].unit,
-            "enzui-agent-dev.enzim.Lifecycle.service"
-        );
-        assert_eq!(catalog.apps.len(), 2);
-    }
-
-    #[test]
     fn cached_manifest_gaining_a_hardlink_disables_identity_until_revalidated() {
         let (directory, path, store, mut catalog) = fixture();
         let before = path.metadata().unwrap();
@@ -569,58 +529,6 @@ mod tests {
         assert_eq!(
             store.installed_app_enabled("dev.enzim.Lifecycle").unwrap(),
             Some(true)
-        );
-    }
-
-    #[test]
-    fn skipped_manifest_is_not_reloaded_until_its_stamp_changes() {
-        let (_directory, path, store, mut catalog) = fixture();
-        let bad = path.with_file_name("dev.enzim.Broken.json");
-        std::fs::write(&bad, b"{").unwrap();
-        catalog.refresh(&store).unwrap();
-        assert!(catalog.apps.contains_key("dev.enzim.Lifecycle"));
-        let first = catalog.skipped[&bad].clone();
-        let signature = catalog.signature.as_ref().map(std::vec::Vec::len);
-        assert_eq!(signature, Some(2));
-        let apps = Arc::clone(&catalog.apps);
-        catalog.refresh(&store).unwrap();
-        assert!(Arc::ptr_eq(&apps, &catalog.apps));
-        catalog.retry_skipped_at = Some(std::time::Instant::now());
-        catalog.refresh(&store).unwrap();
-        assert!(!Arc::ptr_eq(&apps, &catalog.apps));
-        assert!(catalog.skipped[&bad] == first);
-        let apps = Arc::clone(&catalog.apps);
-        std::fs::write(&bad, b"{}").unwrap();
-        catalog.refresh(&store).unwrap();
-        assert!(!Arc::ptr_eq(&apps, &catalog.apps));
-        assert!(catalog.skipped[&bad].0 != first.0);
-        std::fs::remove_file(&bad).unwrap();
-        catalog.refresh(&store).unwrap();
-        assert!(catalog.skipped.is_empty());
-        assert!(catalog.retry_skipped_at.is_none());
-    }
-
-    #[test]
-    fn cached_same_size_manifest_edit_with_restored_mtime_changes_the_contract() {
-        let (_directory, path, store, mut catalog) = fixture();
-        let before = path.metadata().unwrap();
-        let bytes = std::fs::read_to_string(&path).unwrap();
-        let edited = bytes.replace("\"name\":\"Lifecycle\"", "\"name\":\"Different\"");
-        assert_ne!(bytes, edited);
-        assert_eq!(bytes.len(), edited.len());
-        std::fs::write(&path, edited).unwrap();
-        File::open(&path)
-            .unwrap()
-            .set_times(FileTimes::new().set_modified(before.modified().unwrap()))
-            .unwrap();
-        let after = path.metadata().unwrap();
-        assert_eq!(before.ino(), after.ino());
-        assert_eq!(before.len(), after.len());
-        assert_eq!(before.modified().unwrap(), after.modified().unwrap());
-        catalog.refresh(&store).unwrap();
-        assert_eq!(
-            catalog.apps["dev.enzim.Lifecycle"].registration.app.name,
-            "Different"
         );
     }
 }

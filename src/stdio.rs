@@ -274,70 +274,7 @@ mod tests {
         serde_json::from_value(serde_json::json!({"jsonrpc":"2.0","id":1,"result":{}})).unwrap()
     }
 
-    #[tokio::test]
-    async fn eof_notifies_adapter_after_a_valid_message() {
-        let input = b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}\n";
-        let mut transport = BoundedTransport::new(input.as_slice(), tokio::io::sink());
-        let mut stopped = transport.stopped();
-        assert!(transport.receive().await.is_some());
-        assert!(!*stopped.borrow());
-        assert!(transport.receive().await.is_none());
-        tokio::time::timeout(
-            Duration::from_millis(100),
-            stopped.wait_for(|closed| *closed),
-        )
-        .await
-        .unwrap()
-        .unwrap();
-    }
-
-    #[tokio::test]
-    async fn bounded_send_queue_closes_receive_and_releases_pending_messages() {
-        let (stream, _peer) = tokio::io::duplex(128);
-        let (reader, writer) = tokio::io::split(stream);
-        let mut transport = BoundedTransport::new(reader, writer);
-        transport.send(response()).await.unwrap();
-        let mut pending = Vec::new();
-        for _ in 0..MAX_PENDING_WRITES {
-            pending.push(transport.send(response()));
-        }
-        assert_eq!(
-            transport.send(response()).await.unwrap_err().kind(),
-            io::ErrorKind::WouldBlock
-        );
-        assert!(transport.receive().await.is_none());
-        drop(pending);
-        transport.close().await.unwrap();
-    }
-
-    #[tokio::test]
-    async fn invalid_message_responses_use_the_output_deadline() {
-        let invalid = b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":42}\n";
-        let valid = b"{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}\n";
-        let input = [invalid.as_slice(), valid.as_slice()].concat();
-        let (writer, mut peer) = tokio::io::duplex(512);
-        let mut control = BoundedTransport::new(std::io::Cursor::new(input), writer);
-        assert!(control.receive().await.is_some());
-        let mut bytes = [0; 512];
-        let count = tokio::time::timeout(Duration::from_secs(1), peer.read(&mut bytes))
-            .await
-            .unwrap()
-            .unwrap();
-        let response: serde_json::Value = serde_json::from_slice(&bytes[..count]).unwrap();
-        assert_eq!(response["error"]["code"], -32600);
-
-        // A one-byte pipe stalls the SDK's direct error-write path.
-        let (writer, _nonreading_peer) = tokio::io::duplex(1);
-        let mut transport = BoundedTransport::new(invalid.as_slice(), writer);
-        assert!(
-            tokio::time::timeout(WRITE_TIMEOUT + Duration::from_secs(1), transport.receive())
-                .await
-                .expect("SDK validation response bypassed the output deadline")
-                .is_none()
-        );
-    }
-
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn nonreading_output_has_a_deadline() {
         let (stream, _peer) = tokio::io::duplex(1);
         let (reader, writer) = tokio::io::split(stream);

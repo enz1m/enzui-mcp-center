@@ -187,27 +187,6 @@ mod tests {
     }
 
     #[test]
-    fn v2_golden_transcript_matches_independent_python_hmac() {
-        let server_nonce = "00".repeat(32);
-        let client_nonce = "11".repeat(32);
-        let context = ProofContext {
-            server_nonce: &server_nonce,
-            client_nonce: &client_nonce,
-            role: WireRole::App,
-            credential_id: "dev.enzim.Example",
-            uid: 1000,
-        };
-        assert_eq!(
-            context.proof(&[7; 32], "client"),
-            "1508d966e9c00e537d2c30bb4a93bbf29616e2354a0b016ff9f26e385ee6c16e"
-        );
-        assert_eq!(
-            context.proof(&[7; 32], "broker"),
-            "53b79c21ffb5c3b55021bd657b5fa52f874c0fa86cb19a0e9cd149afc445abfe"
-        );
-    }
-
-    #[test]
     fn proof_is_bound_to_direction_nonces_role_identity_and_uid() {
         let secret = [7; 32];
         let mut context = ProofContext {

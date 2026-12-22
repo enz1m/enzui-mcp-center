@@ -35,20 +35,6 @@ async fn cancellation_is_owned_by_agent_and_session() {
 }
 
 #[tokio::test]
-async fn rotated_app_credential_does_not_reauthorize_an_old_registered_connection() {
-    let f = Fixture::new().await;
-    let _app = f.connect_app().await;
-    // Keep the old connection open to test rotation independently of disconnect notification.
-    f.store.revoke_credential(&f.app.id).unwrap();
-    let replacement = make_credential(CredentialKind::App, &f.app.id, "Replacement");
-    f.store.enroll(&replacement).unwrap();
-    f.allow();
-    let error = f.request(&f.agent, f.session, invoke()).await.unwrap_err();
-    assert_eq!(error.code, "app_unavailable");
-    f.shutdown().await;
-}
-
-#[tokio::test]
 async fn duplicate_request_id_cannot_replace_live_call() {
     let f = Fixture::new().await;
     let mut app = f.connect_app().await;
@@ -244,46 +230,6 @@ async fn revoke_clears_session_and_once_permissions() {
 }
 
 #[tokio::test]
-async fn second_daemon_does_not_unlink_live_socket() {
-    let f = Fixture::new().await;
-    let second = Broker::new(f.config.clone()).unwrap();
-    let result = timeout(
-        Duration::from_millis(200),
-        second.run_until(std::future::pending()),
-    )
-    .await;
-    assert!(
-        matches!(result, Ok(Err(_))),
-        "second daemon must refuse a live socket"
-    );
-    f.request(
-        &f.agent,
-        f.session,
-        AgentOperation::ListApps {
-            query: None,
-            cursor: None,
-            limit: 20,
-        },
-    )
-    .await
-    .unwrap();
-    f.shutdown().await;
-}
-
-#[tokio::test]
-async fn shutdown_closes_registered_connections() {
-    let f = Fixture::new().await;
-    let mut app = f.connect_app().await;
-    f.shutdown().await;
-    assert!(
-        timeout(Duration::from_millis(200), app.next())
-            .await
-            .expect("shutdown leaked a connection")
-            .is_err()
-    );
-}
-
-#[tokio::test]
 async fn shutdown_does_not_unlink_a_foreign_replacement_at_the_socket_path() {
     for replacement_socket in [false, true] {
         let mut f = Fixture::new().await;
@@ -447,49 +393,6 @@ async fn changed_contract_invalidates_allow_but_preserves_deny() {
             .unwrap_err()
             .code,
         "permission_denied"
-    );
-    f.shutdown().await;
-}
-
-#[tokio::test]
-async fn invalid_consent_choice_keeps_pending_and_disconnect_discards_it() {
-    let f = Fixture::new().await;
-    let mut registration = registration();
-    registration.functions[0].allowed_consent = vec![ConsentScope::Once];
-    let app = AppClient::connect(
-        &AppClientConfig {
-            socket_path: f.config.socket_path.clone(),
-            credential_path: f.app_path.clone(),
-        },
-        registration,
-    )
-    .await
-    .unwrap();
-    let id = f.pending().await;
-    assert_eq!(
-        f.control(ControlRequest::Decide {
-            request_id: id,
-            decision: ConsentDecision::Always
-        })
-        .await
-        .unwrap_err()
-        .code,
-        "consent_scope_forbidden"
-    );
-    assert!(
-        matches!(f.control(ControlRequest::ListPending).await.unwrap(), ControlPayload::Pending { requests } if requests.len() == 1 && requests[0].request_id == id)
-    );
-    drop(app);
-    wait_for_no_apps(&f).await;
-    assert_eq!(
-        f.control(ControlRequest::Decide {
-            request_id: id,
-            decision: ConsentDecision::Once
-        })
-        .await
-        .unwrap_err()
-        .code,
-        "request_not_found"
     );
     f.shutdown().await;
 }

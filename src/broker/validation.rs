@@ -262,17 +262,6 @@ pub(super) fn compile_schema(schema: &Value) -> Result<jsonschema::Validator> {
         .map_err(|_| anyhow!("invalid or unsupported schema"))
 }
 
-#[cfg(test)]
-pub(super) fn validate_value(
-    schema: &Value,
-    value: &Value,
-    label: &str,
-) -> Result<(), BrokerError> {
-    let validator = compile_schema(schema)
-        .map_err(|_| BrokerError::new("invalid_schema", "The app registered an invalid schema"))?;
-    validate_compiled(&validator, value, label)
-}
-
 pub(super) fn validate_compiled(
     validator: &jsonschema::Validator,
     value: &Value,
