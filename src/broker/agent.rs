@@ -636,6 +636,32 @@ impl Broker {
             app_id: app.registration.app.id.clone(),
             function_id: function.id.clone(),
         };
+        let mut policy = self.policy()?;
+        let remembered =
+            self.state
+                .store
+                .persistent_permission(&key.agent_id, &key.app_id, &key.function_id);
+        let required = grants::required(&key.app_id, function);
+        let grant = self
+            .state
+            .store
+            .app_grant(&key.agent_id, &key.app_id, &key.function_id)
+            .map_err(|_| {
+                BrokerError::new("policy_unavailable", "Permission state could not be read")
+            })?;
+        let mut app_grants = grants::offered(&key.app_id, required, grant.map(|(grant, _)| grant));
+        let mut new_function = false;
+        if matches!(remembered, Ok(None | Some(true)))
+            && let (Some(required), Some((grant, excepted))) = (required, grant)
+            && grant >= required
+        {
+            new_function = excepted && grant != crate::protocol::AppGrant::Everything;
+            if require_once && grants::sends_unreviewed(function) {
+                app_grants.clear();
+            } else if !new_function {
+                return Ok(());
+            }
+        }
         let specific = target::specific(&key.app_id, &key.function_id);
         let rule = target::rule(&key.app_id, &key.function_id, preview.as_deref());
         let target_capable = function
@@ -665,12 +691,7 @@ impl Broker {
         } else {
             function.allowed_consent.clone()
         };
-        let mut policy = self.policy()?;
-        match self
-            .state
-            .store
-            .persistent_permission(&key.agent_id, &key.app_id, &key.function_id)
-        {
+        match remembered {
             Ok(Some(true)) if !specific && allowed.contains(&ConsentScope::Always) => {
                 return Ok(());
             }
@@ -786,7 +807,8 @@ impl Broker {
                 return true;
             }
             let same = pending.arguments_sha256.as_deref() == Some(digest)
-                && pending.allowed_consent == allowed;
+                && pending.allowed_consent == allowed
+                && pending.app_grants == app_grants;
             if same {
                 existing = Some(pending.request_id);
             }
@@ -824,6 +846,8 @@ impl Broker {
                 created_unix_ms: now_unix_ms(),
                 arguments_sha256: Some(digest.to_owned()),
                 arguments_preview: preview,
+                app_grants,
+                new_function,
             };
             let batch = policy
                 .pending

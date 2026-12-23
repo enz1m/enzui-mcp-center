@@ -73,16 +73,7 @@ impl Broker {
             } else {
                 self.require_active(&peer)
                     .map_err(|_| anyhow!("app credential revoked"))?;
-                let contracts = registration
-                    .functions
-                    .iter()
-                    .map(|descriptor| {
-                        Ok((
-                            descriptor.id.clone(),
-                            hex::encode(Sha256::digest(serde_json::to_vec(descriptor)?)),
-                        ))
-                    })
-                    .collect::<Result<Vec<_>>>()?;
+                let contracts = contracts(&registration)?;
                 self.state
                     .store
                     .observe_contracts(&registration.app.id, &contracts)?;

@@ -358,17 +358,7 @@ impl InstalledCatalog {
             let active = store
                 .credential(&id, WireRole::App)?
                 .ok_or_else(|| anyhow::anyhow!("app identity unavailable"))?;
-            let contracts = manifest
-                .registration
-                .functions
-                .iter()
-                .map(|f| {
-                    Ok((
-                        f.id.clone(),
-                        hex::encode(Sha256::digest(serde_json::to_vec(f)?)),
-                    ))
-                })
-                .collect::<Result<Vec<_>>>()?;
+            let contracts = crate::broker::contracts(&manifest.registration)?;
             store.observe_contracts(&id, &contracts)?;
             let unit = if flatpak {
                 format!("enzimos-agent-flatpak@{id}.service")

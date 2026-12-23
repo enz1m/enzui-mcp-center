@@ -74,6 +74,8 @@ The authorization tuple is `(agent credential, app ID, function ID)`. Unknown tu
 - `always`: persist an allow rule.
 - `deny`: reject this request without creating a rule.
 - `never`: persist a deny rule.
+- `app_look`, `app_change`, `app_everything`: persist a grant for the whole app;
+  see [App-wide grants](IPC_PROTOCOL.md#app-wide-grants).
 
 Function declarations can restrict which grant scopes are offered. The desktop consent presenter and the CLI use the same authenticated control interface to resolve requests. The broker enforces decisions on each invocation.
 

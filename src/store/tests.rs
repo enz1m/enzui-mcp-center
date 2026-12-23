@@ -88,7 +88,14 @@ fn audit_expiry_does_not_expire_credentials_permissions_or_contracts() {
         let credential = make_credential(CredentialKind::Agent, "agent", "Agent");
         store.enroll(&credential).unwrap();
         store
-            .observe_contracts("app", &[("function".into(), "digest".into())])
+            .observe_contracts(
+                "app",
+                &[Contract {
+                    function_id: "function".into(),
+                    digest: "digest".into(),
+                    required: None,
+                }],
+            )
             .unwrap();
         store
             .set_permission("agent", "app", "function", true)

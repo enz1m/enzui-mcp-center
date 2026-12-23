@@ -1,4 +1,5 @@
 use super::*;
+use crate::protocol::AppGrant;
 
 impl Broker {
     pub(super) async fn handle_control(
@@ -244,6 +245,9 @@ impl Broker {
                 app_id,
                 function_id,
             } => {
+                if crate::store::grant_from_key(&function_id).is_some() {
+                    return self.set_app_grant(&agent_id, &app_id, None);
+                }
                 let mut policy = self.policy()?;
                 self.state
                     .store
@@ -299,6 +303,11 @@ impl Broker {
                 });
                 Ok(ControlPayload::Revoked)
             }
+            ControlRequest::SetAppGrant {
+                agent_id,
+                app_id,
+                grant,
+            } => self.set_app_grant(&agent_id, &app_id, grant),
             ControlRequest::ListAudit {
                 cursor,
                 limit,
@@ -360,6 +369,92 @@ impl Broker {
         }
     }
 
+    fn set_app_grant(
+        &self,
+        agent_id: &str,
+        app_id: &str,
+        grant: Option<AppGrant>,
+    ) -> Result<ControlPayload, BrokerError> {
+        let unavailable = |_| {
+            BrokerError::new(
+                "policy_unavailable",
+                "Permission state could not be updated",
+            )
+        };
+        if let Some(grant) = grant {
+            let enrolled = |id, role| {
+                self.state
+                    .store
+                    .credential(id, role)
+                    .map(|credential| credential.is_some())
+                    .map_err(unavailable)
+            };
+            if !enrolled(agent_id, WireRole::Agent)? || !enrolled(app_id, WireRole::App)? {
+                return Err(BrokerError::new(
+                    "credential_not_found",
+                    "The agent or app is not enrolled",
+                ));
+            }
+            if !grants::available(app_id).contains(&grant) {
+                return Err(BrokerError::new(
+                    "consent_scope_forbidden",
+                    "This app does not offer that grant",
+                ));
+            }
+        }
+        let mut policy = self.policy()?;
+        let previous = self
+            .state
+            .store
+            .app_grant(agent_id, app_id, "")
+            .map_err(unavailable)?
+            .map(|(grant, _)| grant);
+        self.state
+            .store
+            .set_app_grant(agent_id, app_id, grant)
+            .map_err(unavailable)?;
+        if let Some(grant) = grant.filter(|grant| Some(*grant) >= previous) {
+            policy.pending.retain(|_, pending| {
+                pending.agent_id != agent_id
+                    || pending.app_id != app_id
+                    || !pending.app_grants.contains(&grant)
+            });
+            return Ok(ControlPayload::Decided);
+        }
+        let matches = |key: &PermissionKey| key.agent_id == agent_id && key.app_id == app_id;
+        policy.once.retain(|key, _| !matches(&key.permission));
+        policy.sessions.retain(|key| !matches(&key.permission));
+        policy
+            .pending
+            .retain(|_, pending| pending.agent_id != agent_id || pending.app_id != app_id);
+        drop(policy);
+        self.cancel_matching(|pending| pending.agent_id == agent_id && pending.app_id == app_id);
+        Ok(ControlPayload::Revoked)
+    }
+
+    fn grant_once(
+        policy: &mut EphemeralPolicy,
+        pending: &PendingConsent,
+        permission: PermissionKey,
+        rule: Option<&str>,
+    ) -> Result<(), BrokerError> {
+        if policy.once.len() >= MAX_EPHEMERAL_GRANTS {
+            return Err(BrokerError::new("broker_busy", "Too many one-shot grants"));
+        }
+        *policy
+            .once
+            .entry(SessionPermissionKey {
+                permission,
+                session_id: pending.session_id,
+                arguments: Some(target::once_key(
+                    pending.arguments_sha256.as_deref().unwrap_or_default(),
+                    rule,
+                )),
+            })
+            .or_default() += 1;
+        Ok(())
+    }
+
     pub(super) fn decide(
         &self,
         request_id: Uuid,
@@ -383,20 +478,7 @@ impl Broker {
         match decision {
             ConsentDecision::Once => {
                 require_scope(&pending, ConsentScope::Once)?;
-                if policy.once.len() >= MAX_EPHEMERAL_GRANTS {
-                    return Err(BrokerError::new("broker_busy", "Too many one-shot grants"));
-                }
-                *policy
-                    .once
-                    .entry(SessionPermissionKey {
-                        permission: key,
-                        session_id: pending.session_id,
-                        arguments: Some(target::once_key(
-                            pending.arguments_sha256.as_deref().unwrap_or_default(),
-                            rule.as_deref(),
-                        )),
-                    })
-                    .or_default() += 1;
+                Self::grant_once(&mut policy, &pending, key, rule.as_deref())?;
             }
             ConsentDecision::Session => {
                 require_scope(&pending, ConsentScope::Session)?;
@@ -428,6 +510,41 @@ impl Broker {
                             "Permission state could not be updated",
                         )
                     })?;
+            }
+            ConsentDecision::AppLook
+            | ConsentDecision::AppChange
+            | ConsentDecision::AppEverything => {
+                let grant = match decision {
+                    ConsentDecision::AppLook => AppGrant::Look,
+                    ConsentDecision::AppChange => AppGrant::Change,
+                    _ => AppGrant::Everything,
+                };
+                if !pending.app_grants.contains(&grant) {
+                    return Err(BrokerError::new(
+                        "consent_scope_forbidden",
+                        "This request does not offer that grant",
+                    ));
+                }
+                self.state
+                    .store
+                    .set_app_grant(&pending.agent_id, &pending.app_id, Some(grant))
+                    .map_err(|_| {
+                        BrokerError::new(
+                            "policy_unavailable",
+                            "Permission state could not be updated",
+                        )
+                    })?;
+                policy.pending.retain(|_, other| {
+                    other.agent_id != key.agent_id
+                        || other.app_id != key.app_id
+                        || !other.app_grants.contains(&grant)
+                });
+                // An unreviewed send may still ask once; this answer covers the call shown.
+                if pending.risk == crate::protocol::FunctionRisk::ExternalSideEffect
+                    && pending.allowed_consent.contains(&ConsentScope::Once)
+                {
+                    Self::grant_once(&mut policy, &pending, key, rule.as_deref())?;
+                }
             }
             ConsentDecision::Never => {
                 self.state

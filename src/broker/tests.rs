@@ -345,6 +345,8 @@ fn pending_consent(request_id: Uuid) -> PendingConsent {
         created_unix_ms: now_unix_ms(),
         arguments_sha256: None,
         arguments_preview: None,
+        app_grants: Vec::new(),
+        new_function: false,
     }
 }
 
@@ -517,7 +519,11 @@ async fn settings_launch_grants_are_never_function_wide() {
             store
                 .observe_contracts(
                     "dev.enzim.Settings",
-                    &[("desktop.open".into(), "new".into())],
+                    &[crate::store::Contract {
+                        function_id: "desktop.open".into(),
+                        digest: "new".into(),
+                        required: None,
+                    }],
                 )
                 .unwrap();
             assert!(fixture.authorize(session, &docs).is_err());
@@ -667,5 +673,99 @@ fn browser_grants_never_follow_tab_ids_or_store_query_strings() {
             Some(r#"{"page_id":1}"#)
         )
         .is_none()
+    );
+}
+
+#[tokio::test]
+async fn an_app_grant_covers_its_kind_until_revoked_and_never_grows_by_itself() {
+    use crate::protocol::AppGrant::{Change, Everything, Look};
+    let mut contract = sample_registration();
+    contract.app.id = "dev.enzim.Calendar".into();
+    let mut create = contract.functions[0].clone();
+    create.id = "create_event".into();
+    create.risk = FunctionRisk::Mutating;
+    create.allowed_consent = vec![ConsentScope::Once, ConsentScope::Always];
+    let mut delete = create.clone();
+    delete.id = "delete_event".into();
+    delete.risk = FunctionRisk::Destructive;
+    delete.allowed_consent = vec![ConsentScope::Once];
+    let mut invite = delete.clone();
+    invite.id = "send_invitation".into();
+    invite.risk = FunctionRisk::ExternalSideEffect;
+    contract.functions = vec![create, delete, invite];
+    let fixture = consent_fixture(contract.clone()).await;
+    let store = &fixture.broker.state.store;
+    let app_id = contract.app.id.clone();
+    store
+        .observe_contracts(&app_id, &contracts(&contract).unwrap())
+        .unwrap();
+    // Every call is made as after outside content.
+    let call = |index: usize, limit: u32| {
+        let args = json!({"limit":limit});
+        fixture.broker.authorize(
+            Uuid::new_v4(),
+            &fixture.peer,
+            Uuid::new_v4(),
+            &fixture.app,
+            &fixture.app.registration.functions[index],
+            &arguments_digest(&args),
+            arguments_preview(&args),
+            true,
+            true,
+        )
+    };
+    let offered = |error: &BrokerError| {
+        let id: Uuid = error.details["request_id"]
+            .as_str()
+            .unwrap()
+            .parse()
+            .unwrap();
+        fixture.broker.policy().unwrap().pending[&id]
+            .app_grants
+            .clone()
+    };
+
+    let error = call(0, 1).unwrap_err();
+    assert_eq!(offered(&error), [Change, Everything]);
+    fixture.approve(error, ConsentDecision::AppChange);
+    call(0, 2).unwrap();
+    assert_eq!(offered(&call(1, 1).unwrap_err()), [Everything]);
+
+    contract.functions[1].risk = FunctionRisk::Mutating;
+    contract.functions[1].allowed_consent = vec![ConsentScope::Once, ConsentScope::Always];
+    let relaxed = contracts(&contract).unwrap();
+    store.observe_contracts(&app_id, &relaxed).unwrap();
+    assert_eq!(
+        store
+            .app_grant(&fixture.peer.credential_id, &app_id, "delete_event")
+            .unwrap(),
+        Some((Change, true))
+    );
+
+    let set = |grant| ControlRequest::SetAppGrant {
+        agent_id: fixture.peer.credential_id.clone(),
+        app_id: app_id.clone(),
+        grant,
+    };
+    fixture
+        .broker
+        .process_control(set(Some(Everything)))
+        .await
+        .unwrap();
+    call(1, 1).unwrap();
+    assert!(offered(&call(2, 1).unwrap_err()).is_empty());
+    fixture
+        .broker
+        .process_control(set(Some(Look)))
+        .await
+        .unwrap();
+    assert!(call(0, 3).is_err());
+    fixture.broker.process_control(set(None)).await.unwrap();
+    assert!(store.list_permissions().unwrap().is_empty());
+
+    contract.functions[0].id = "click".into();
+    assert_eq!(
+        grants::required("dev.enzim.Browser", &contract.functions[0]),
+        None
     );
 }

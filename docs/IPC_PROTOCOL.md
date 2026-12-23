@@ -201,8 +201,9 @@ wire message types are in [commit_reports.rs](../src/commit_reports.rs).
 ## Target consent and fresh review
 
 An invocation may specify `require_once: true` to require one-shot review even
-when a session or persistent allow exists. Deny rules still apply. The Assistant
-uses this for turns influenced by outside content. The authenticated broker
+when a session or persistent function allow exists. Deny rules still apply. The
+Assistant uses this for turns influenced by outside content. App-wide grants
+still hold. The authenticated broker
 dialog is the single review surface for broker calls.
 
 Settings can advertise `consent.exact-target` on `desktop.open` and
@@ -217,3 +218,27 @@ Browser targets without stable identities, including numeric page handles,
 require one-time review. Persistent selectors include a bounded subject label.
 Pass its entire function key back unchanged for revocation. Render the
 function label for people. The audit history contains no argument previews.
+
+## App-wide grants
+
+A person can let one agent use one app without asking. `look` covers functions
+that read, `change` adds functions that add or change something, and
+`everything` adds destructive and external functions. The broker derives the
+grant a function needs from its registered risk and its own table in
+[grants.rs](../src/broker/grants.rs). Functions that offer only one-time consent
+need `everything` unless that table lists them. Browser functions that act on a
+page and `desktop.open` are never covered.
+
+A pending request lists the grants it offers in `app_grants`. Resolve it with
+the decision `app_look`, `app_change` or `app_everything`.
+`{"operation":"set_app_grant","agent_id":"…","app_id":"…","grant":"look"}`
+replaces a grant, and `null` removes it. Lowering or removing one also drops the
+agent's one-shot and session grants and pending requests in that app, and
+cancels its running calls there. `list_permissions` returns `app_grant` and the
+possible `available_grants` for these records.
+
+A function that an app adds, or that now needs a smaller grant than before, is
+not covered by an earlier `look` or `change` grant until the person chooses
+again; its request has `new_function` set. With `require_once`, an external
+function without the app's own user review asks once even under `everything`.
+A stored `never` for a function overrides every grant.

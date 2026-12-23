@@ -165,6 +165,22 @@ pub enum ConsentScope {
     Always,
 }
 
+/// How much of one app a person lets one agent use without asking. Each grant
+/// includes the ones before it.
+#[derive(
+    Clone, Copy, Debug, Deserialize, Eq, JsonSchema, Ord, PartialEq, PartialOrd, Serialize,
+)]
+#[serde(rename_all = "snake_case")]
+#[allow(
+    missing_docs,
+    reason = "Serialized fields and variants are specified in docs/IPC_PROTOCOL.md and the generated MCP schemas."
+)]
+pub enum AppGrant {
+    Look,
+    Change,
+    Everything,
+}
+
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(deny_unknown_fields)]
 #[allow(
@@ -503,6 +519,12 @@ pub enum ControlRequest {
         app_id: String,
         function_id: String,
     },
+    /// Replace what the agent may do in the app without asking; `None` makes it ask.
+    SetAppGrant {
+        agent_id: String,
+        app_id: String,
+        grant: Option<AppGrant>,
+    },
     ListAudit {
         cursor: Option<u64>,
         limit: u16,
@@ -528,6 +550,9 @@ pub enum ConsentDecision {
     Always,
     Deny,
     Never,
+    AppLook,
+    AppChange,
+    AppEverything,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -558,6 +583,13 @@ pub struct PendingConsent {
     /// (the person's own consent UI) receives pending requests.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub arguments_preview: Option<String>,
+    /// App-wide grants the person may choose, smallest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub app_grants: Vec<AppGrant>,
+    /// The agent's grant would cover this function, had the app offered it
+    /// in this form when the person gave the grant.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub new_function: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -574,6 +606,12 @@ pub struct PermissionRecord {
     pub function_id: String,
     pub allowed: bool,
     pub updated_unix_ms: u64,
+    /// Set when the record covers the app instead of one function.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_grant: Option<AppGrant>,
+    /// The app-wide grants this record can be changed to.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub available_grants: Vec<AppGrant>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

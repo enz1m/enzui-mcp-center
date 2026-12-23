@@ -2,6 +2,7 @@
 
 mod agent;
 mod control;
+mod grants;
 mod target;
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -20,6 +21,8 @@ use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinSet;
 use uuid::Uuid;
+
+pub(crate) use grants::{available as available_grants, contracts};
 
 use crate::commit_reports::{
     AcceptedStatus, AckType, AgentCommitQuery, AuthenticationAcceptedV3, COMMIT_CAPABILITIES,

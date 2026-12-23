@@ -193,6 +193,9 @@ enum CliDecision {
     Always,
     Deny,
     Never,
+    AppLook,
+    AppChange,
+    AppEverything,
 }
 
 impl From<CliDecision> for ConsentDecision {
@@ -203,6 +206,9 @@ impl From<CliDecision> for ConsentDecision {
             CliDecision::Always => Self::Always,
             CliDecision::Deny => Self::Deny,
             CliDecision::Never => Self::Never,
+            CliDecision::AppLook => Self::AppLook,
+            CliDecision::AppChange => Self::AppChange,
+            CliDecision::AppEverything => Self::AppEverything,
         }
     }
 }

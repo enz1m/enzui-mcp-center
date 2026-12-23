@@ -13,7 +13,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use crate::commit_reports::{CommitIdentity, CommitRecord, MAX_COMMIT_PAGE_SIZE};
 use crate::config::ensure_private_dir;
 use crate::protocol::{
-    AuditOutcome, AuditRecord, CREDENTIAL_VERSION, CredentialFile, CredentialKind,
+    AppGrant, AuditOutcome, AuditRecord, CREDENTIAL_VERSION, CredentialFile, CredentialKind,
     CredentialSummary, MAX_AUDIT_PAGE_SIZE, PermissionRecord, WireRole,
 };
 
@@ -44,6 +44,41 @@ pub struct StoredCredential {
     pub secret: Vec<u8>,
     /// Role admitted when the credential was enrolled.
     pub kind: CredentialKind,
+}
+
+/// One advertised function as consent decisions depend on it.
+pub struct Contract {
+    /// Function identity within its app.
+    pub function_id: String,
+    /// SHA-256 of the complete descriptor.
+    pub digest: String,
+    /// The smallest app-wide grant that covers it, if any may.
+    pub required: Option<AppGrant>,
+}
+
+// `*` cannot occur in a function ID, so exact lookups never match these rows.
+const fn grant_key(grant: AppGrant) -> &'static str {
+    match grant {
+        AppGrant::Look => "*look",
+        AppGrant::Change => "*change",
+        AppGrant::Everything => "*everything",
+    }
+}
+
+/// Reads the stored key of an app-wide grant.
+pub(crate) fn grant_from_key(key: &str) -> Option<AppGrant> {
+    [AppGrant::Look, AppGrant::Change, AppGrant::Everything]
+        .into_iter()
+        .find(|grant| grant_key(*grant) == key)
+}
+
+const fn required_rank(required: Option<AppGrant>) -> u8 {
+    match required {
+        Some(AppGrant::Look) => 1,
+        Some(AppGrant::Change) => 2,
+        Some(AppGrant::Everything) => 3,
+        None => 4,
+    }
 }
 
 /// Serialized access to private broker credentials, policy and history.
@@ -99,6 +134,18 @@ impl Store {
                   function_id TEXT NOT NULL,
                   digest TEXT NOT NULL,
                   PRIMARY KEY (app_id, function_id)
+              );
+              CREATE TABLE IF NOT EXISTS function_requirements (
+                  app_id TEXT NOT NULL,
+                  function_id TEXT NOT NULL,
+                  required INTEGER NOT NULL,
+                  PRIMARY KEY (app_id, function_id)
+              );
+              CREATE TABLE IF NOT EXISTS grant_exceptions (
+                  agent_id TEXT NOT NULL,
+                  app_id TEXT NOT NULL,
+                  function_id TEXT NOT NULL,
+                  PRIMARY KEY (agent_id, app_id, function_id)
               );
               CREATE TABLE IF NOT EXISTS broker_settings (key TEXT PRIMARY KEY, value INTEGER NOT NULL);
               CREATE TABLE IF NOT EXISTS installed_apps (
@@ -211,7 +258,13 @@ impl Store {
         }
         if prune {
             transaction.execute("DELETE FROM permissions WHERE allowed=1 AND app_id IN (SELECT id FROM installed_apps WHERE present=0)", [])?;
-            transaction.execute("DELETE FROM function_contracts WHERE app_id IN (SELECT id FROM installed_apps WHERE present=0)", [])?;
+            for table in [
+                "function_contracts",
+                "function_requirements",
+                "grant_exceptions",
+            ] {
+                transaction.execute(&format!("DELETE FROM {table} WHERE app_id IN (SELECT id FROM installed_apps WHERE present=0)"), [])?;
+            }
         }
         transaction.commit()?;
         Ok(())
@@ -375,6 +428,74 @@ impl Store {
         Ok(changed > 0)
     }
 
+    /// Reads the agent's grant for the app, and whether the function was added
+    /// or relaxed after the person gave it.
+    ///
+    /// # Errors
+    /// Returns an error if the database cannot read policy.
+    pub fn app_grant(
+        &self,
+        agent_id: &str,
+        app_id: &str,
+        function_id: &str,
+    ) -> Result<Option<(AppGrant, bool)>> {
+        let connection = self.lock()?;
+        let key = connection
+            .query_row(
+                "SELECT function_id FROM permissions
+                 WHERE agent_id=?1 AND app_id=?2 AND allowed=1 AND substr(function_id,1,1)='*'",
+                params![agent_id, app_id],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?;
+        let Some(grant) = key.as_deref().and_then(grant_from_key) else {
+            return Ok(None);
+        };
+        let excepted = connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM grant_exceptions WHERE agent_id=?1 AND app_id=?2 AND function_id=?3)",
+            params![agent_id, app_id, function_id],
+            |row| row.get(0),
+        )?;
+        Ok(Some((grant, excepted)))
+    }
+
+    /// Replaces the agent's grant for the app. The new grant covers every
+    /// function the app advertises now.
+    ///
+    /// # Errors
+    /// Returns an error if the database cannot commit policy.
+    pub fn set_app_grant(
+        &self,
+        agent_id: &str,
+        app_id: &str,
+        grant: Option<AppGrant>,
+    ) -> Result<()> {
+        let mut connection = self.lock()?;
+        let transaction = connection.transaction()?;
+        transaction.execute(
+            "DELETE FROM permissions WHERE agent_id=?1 AND app_id=?2 AND substr(function_id,1,1)='*'",
+            params![agent_id, app_id],
+        )?;
+        transaction.execute(
+            "DELETE FROM grant_exceptions WHERE agent_id=?1 AND app_id=?2",
+            params![agent_id, app_id],
+        )?;
+        if let Some(grant) = grant {
+            let count: usize =
+                transaction.query_row("SELECT COUNT(*) FROM permissions", [], |row| row.get(0))?;
+            if count >= 1024 {
+                bail!("permission limit reached");
+            }
+            transaction.execute(
+                "INSERT INTO permissions(agent_id, app_id, function_id, allowed, updated_unix_ms)
+                 VALUES (?1, ?2, ?3, 1, ?4)",
+                params![agent_id, app_id, grant_key(grant), now_unix_ms()],
+            )?;
+        }
+        transaction.commit()?;
+        Ok(())
+    }
+
     /// Lists enrolled credential summaries without secret material.
     ///
     /// # Errors
@@ -425,12 +546,19 @@ impl Store {
         )?;
         let records = statement
             .query_map([], |row| {
+                let function_id: String = row.get(4)?;
+                let app_id: String = row.get(2)?;
+                let app_grant = grant_from_key(&function_id);
                 Ok(PermissionRecord {
+                    available_grants: app_grant
+                        .map(|_| crate::broker::available_grants(&app_id))
+                        .unwrap_or_default(),
+                    app_grant,
                     agent_id: row.get(0)?,
                     agent_name: row.get(1)?,
-                    app_id: row.get(2)?,
+                    app_id,
                     app_name: row.get(3)?,
-                    function_id: row.get(4)?,
+                    function_id,
                     allowed: row.get(5)?,
                     updated_unix_ms: row.get(6)?,
                 })
@@ -441,9 +569,11 @@ impl Store {
 
     /// Persist a digest, never the schema. Changed contracts invalidate allows,
     /// including old databases with no digest, while keeping restrictive denies.
+    /// App-wide grants survive, but do not cover functions that are new or now
+    /// need a smaller grant than before.
     /// # Errors
     /// Returns an error if observing the advertised contracts or invalidating changed permissions fails.
-    pub fn observe_contracts(&self, app_id: &str, contracts: &[(String, String)]) -> Result<()> {
+    pub fn observe_contracts(&self, app_id: &str, contracts: &[Contract]) -> Result<()> {
         let mut connection = self.lock()?;
         let transaction = connection.transaction()?;
         let old = transaction
@@ -452,7 +582,45 @@ impl Store {
                 Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
             })?
             .collect::<rusqlite::Result<std::collections::BTreeMap<_, _>>>()?;
-        for (function_id, digest) in contracts {
+        let known = transaction
+            .prepare("SELECT function_id,required FROM function_requirements WHERE app_id=?1")?
+            .query_map([app_id], |row| Ok((row.get::<_, String>(0)?, row.get(1)?)))?
+            .collect::<rusqlite::Result<std::collections::BTreeMap<String, u8>>>()?;
+        for contract in contracts {
+            let required = required_rank(contract.required);
+            let previous = known.get(&contract.function_id);
+            if previous == Some(&required) {
+                continue;
+            }
+            if previous.is_none_or(|previous| required < *previous) {
+                transaction.execute(
+                    "INSERT OR IGNORE INTO grant_exceptions(agent_id,app_id,function_id)
+                     SELECT agent_id,app_id,?2 FROM permissions
+                     WHERE app_id=?1 AND allowed=1 AND substr(function_id,1,1)='*'",
+                    params![app_id, contract.function_id],
+                )?;
+            }
+            transaction.execute(
+                "INSERT INTO function_requirements(app_id,function_id,required) VALUES(?1,?2,?3)
+                 ON CONFLICT(app_id,function_id) DO UPDATE SET required=excluded.required",
+                params![app_id, contract.function_id, required],
+            )?;
+        }
+        for function_id in known
+            .keys()
+            .filter(|id| !contracts.iter().any(|c| c.function_id == **id))
+        {
+            transaction.execute(
+                "DELETE FROM function_requirements WHERE app_id=?1 AND function_id=?2",
+                params![app_id, function_id],
+            )?;
+        }
+        for Contract {
+            function_id,
+            digest,
+            ..
+        } in contracts
+        {
             if old.get(function_id) != Some(digest) {
                 transaction.execute(
                     "DELETE FROM permissions WHERE app_id=?1 AND (function_id=?2 OR substr(function_id,1,length(?2)+1)=?2||'#') AND allowed=1",
@@ -463,7 +631,7 @@ impl Store {
         }
         for function_id in old
             .keys()
-            .filter(|id| !contracts.iter().any(|(current, _)| current == *id))
+            .filter(|id| !contracts.iter().any(|c| c.function_id == **id))
         {
             transaction.execute(
                 "DELETE FROM function_contracts WHERE app_id=?1 AND function_id=?2",
@@ -492,6 +660,10 @@ impl Store {
         if count > 0 {
             transaction.execute(
                 "DELETE FROM permissions WHERE agent_id=?1 OR app_id=?1",
+                [id],
+            )?;
+            transaction.execute(
+                "DELETE FROM grant_exceptions WHERE agent_id=?1 OR app_id=?1",
                 [id],
             )?;
         }
