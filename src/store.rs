@@ -8,7 +8,7 @@ use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, anyhow, bail};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 
 use crate::commit_reports::{CommitIdentity, CommitRecord, MAX_COMMIT_PAGE_SIZE};
 use crate::config::ensure_private_dir;
@@ -279,6 +279,35 @@ impl Store {
             bail!("an active credential already uses this ID");
         }
         Ok(())
+    }
+
+    /// Checks for an enrollment record, including revoked records, without initializing the store.
+    ///
+    /// # Errors
+    /// Rejects unsafe database metadata and propagates SQLite read failures.
+    pub fn has_enrollment(path: &Path, id: &str) -> Result<bool> {
+        let file = match OpenOptions::new()
+            .read(true)
+            .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK)
+            .open(path)
+        {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(error.into()),
+        };
+        validate_private_file(&file.metadata()?)?;
+        let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let initialized = connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='credentials')",
+            [],
+            |row| row.get::<_, bool>(0),
+        )?;
+        Ok(initialized
+            && connection.query_row(
+                "SELECT EXISTS(SELECT 1 FROM credentials WHERE id=?1)",
+                [id],
+                |row| row.get(0),
+            )?)
     }
 
     /// Enrolls a previously unseen identity, preserving active and revoked records.

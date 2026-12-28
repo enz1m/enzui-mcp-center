@@ -84,11 +84,14 @@ enum Command {
         #[arg(long)]
         id: Option<String>,
         /// Human-readable name shown in consent UI.
-        #[arg(long)]
-        name: String,
+        #[arg(long, required_unless_present = "repair")]
+        name: Option<String>,
         /// Credential file path supplied only to this app/harness.
         #[arg(long)]
         output: PathBuf,
+        /// Register the existing file only if its ID has no enrollment record.
+        #[arg(long, requires = "id")]
+        repair: bool,
     },
     /// Inspect and update invocation permissions through the running daemon.
     Permissions {
@@ -332,8 +335,8 @@ async fn run(arguments: Arguments) -> Result<()> {
             id,
             name,
             output,
+            repair,
         } => {
-            let store = Store::open(&database)?;
             let kind = match kind {
                 EnrollmentKind::Agent => CredentialKind::Agent,
                 EnrollmentKind::App => CredentialKind::App,
@@ -342,7 +345,11 @@ async fn run(arguments: Arguments) -> Result<()> {
                 bail!("app enrollment requires an explicit --id matching the app ID");
             }
             let id = id.unwrap_or_else(|| format!("agent-{}", Uuid::new_v4()));
-            let credential = make_credential(kind, id, name);
+            if repair {
+                return repair_enrollment(&database, &output, kind, &id);
+            }
+            let store = Store::open(&database)?;
+            let credential = make_credential(kind, id, name.expect("required unless repairing"));
             write_credential(&output, &credential)?;
             if let Err(error) = store.enroll(&credential) {
                 let _ = std::fs::remove_file(&output);
@@ -418,6 +425,17 @@ async fn run(arguments: Arguments) -> Result<()> {
             let payload = control_request(&socket()?, &control_path, request).await?;
             println!("{}", serde_json::to_string_pretty(&payload)?);
         }
+    }
+    Ok(())
+}
+
+fn repair_enrollment(database: &Path, path: &Path, kind: CredentialKind, id: &str) -> Result<()> {
+    let credential = read_credential(path, kind)?;
+    if credential.id != id {
+        bail!("credential ID does not match the requested identity");
+    }
+    if !Store::has_enrollment(database, id)? {
+        Store::open(database)?.enroll_if_new(&credential)?;
     }
     Ok(())
 }
@@ -515,6 +533,28 @@ async fn control_request(
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn repair_restores_missing_enrollment_and_respects_revocation() -> Result<()> {
+        let dir = tempfile::Builder::new()
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir()?;
+        let database = dir.path().join("center.db");
+        let path = dir.path().join("clock.json");
+        let kind = CredentialKind::Agent;
+        let file = make_credential(kind, "clock", "Clock");
+        write_credential(&path, &file)?;
+        repair_enrollment(&database, &path, kind, &file.id)?;
+        let store = Store::open(&database)?;
+        let active = store
+            .credential(&file.id, WireRole::Agent)?
+            .expect("registered");
+        assert!(active.secret == file.secret_bytes()?);
+        assert!(store.revoke_credential(&file.id)?);
+        repair_enrollment(&database, &path, kind, &file.id)?;
+        assert!(store.credential(&file.id, WireRole::Agent)?.is_none());
+        Ok(())
+    }
 
     #[test]
     fn assistant_bootstrap_recovers_the_active_enrollment_without_reviving_revoked_identity()
