@@ -268,6 +268,11 @@ async fn schema_errors_never_echo_argument_or_result_values() {
     let error = f.request(&f.agent, f.session, op).await.unwrap_err();
     assert_eq!(error.code, "schema_validation_failed");
     assert!(!serde_json::to_string(&error).unwrap().contains("S3CR3T"));
+    assert!(
+        error
+            .message
+            .ends_with("value: the value is not of type \"string\"")
+    );
     f.shutdown().await;
 }
 

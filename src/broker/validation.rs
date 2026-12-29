@@ -267,13 +267,45 @@ pub(super) fn validate_compiled(
     value: &Value,
     label: &str,
 ) -> Result<(), BrokerError> {
-    if !value.is_object() || !validator.is_valid(value) {
-        return Err(BrokerError::new(
-            "schema_validation_failed",
-            format!("{label} did not match the function schema"),
-        ));
+    if value.is_object() && validator.is_valid(value) {
+        return Ok(());
     }
-    Ok(())
+    let mut message = format!("{label} did not match the function schema");
+    if !value.is_object() {
+        message.push_str(": an object is expected");
+    } else if let Some(error) = validator.iter_errors(value).next() {
+        message = format!("{message}: {}", expected(&error));
+    }
+    Err(BrokerError::new("schema_validation_failed", message))
+}
+
+// Says where the first mistake is and what belongs there. Neither the sent value
+// nor a field name that the schema does not have may appear in it.
+fn expected(error: &jsonschema::ValidationError<'_>) -> String {
+    use jsonschema::error::ValidationErrorKind as Kind;
+    const LONGEST: usize = 400;
+    let invented = ["additionalProperties", "patternProperties", "propertyNames"];
+    let rule = error.schema_path().as_str();
+    let place = error.instance_path().as_str().trim_start_matches('/');
+    let place = if place.is_empty() || invented.iter().any(|name| rule.contains(name)) {
+        String::new()
+    } else {
+        format!("{}: ", place.replace('/', "."))
+    };
+    let what = match error.kind() {
+        Kind::Enum { options } => format!("the value has to be one of {options}"),
+        Kind::AdditionalProperties { .. } | Kind::UnevaluatedProperties { .. } => {
+            "there is a field that the function does not have".to_owned()
+        }
+        Kind::PropertyNames { .. } => "a field has a name that is not allowed".to_owned(),
+        _ => error.masked_with("the value").to_string(),
+    };
+    let mut text = format!("{place}{what}");
+    if let Some((end, _)) = text.char_indices().nth(LONGEST) {
+        text.truncate(end);
+        text.push('…');
+    }
+    text
 }
 
 pub(crate) fn validate_identifier(value: &str, label: &str) -> Result<()> {
