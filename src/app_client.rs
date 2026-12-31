@@ -69,7 +69,9 @@ impl AppClient {
             BrokerToApp::RegistrationRejected { message } => {
                 bail!("broker rejected app registration: {message}")
             }
-            BrokerToApp::Invoke { .. } | BrokerToApp::Cancel { .. } => {
+            BrokerToApp::Invoke { .. }
+            | BrokerToApp::Describe { .. }
+            | BrokerToApp::Cancel { .. } => {
                 bail!("broker invoked app before registration completed")
             }
         }

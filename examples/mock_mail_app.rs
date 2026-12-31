@@ -107,7 +107,9 @@ async fn main() -> Result<()> {
             }
             // A cancellation for completed work cannot emit a second terminal event.
             BrokerToApp::Cancel { .. } => {}
-            BrokerToApp::Registered | BrokerToApp::RegistrationRejected { .. } => {}
+            BrokerToApp::Registered
+            | BrokerToApp::RegistrationRejected { .. }
+            | BrokerToApp::Describe { .. } => {}
         }
     }
 }

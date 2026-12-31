@@ -55,13 +55,9 @@ impl Broker {
             AgentOperation::EndSession => {
                 {
                     let mut policy = self.policy()?;
-                    policy.once.retain(|key, _| {
-                        key.permission.agent_id != peer.credential_id
-                            || key.session_id != request.session_id
-                    });
-                    policy.sessions.retain(|key| {
-                        key.permission.agent_id != peer.credential_id
-                            || key.session_id != request.session_id
+                    policy.forget(|key| {
+                        key.permission.agent_id == peer.credential_id
+                            && key.session_id == request.session_id
                     });
                     policy.pending.retain(|_, pending| {
                         pending.agent_id != peer.credential_id
@@ -270,8 +266,22 @@ impl Broker {
             &arguments,
             timeout_ms,
             require_once,
+            expected_manifest,
         )
         .await?;
+        let described = self
+            .describe(
+                invocation_id,
+                peer,
+                session_id,
+                app_id,
+                function_id,
+                &arguments,
+                require_once,
+                expected_manifest,
+                started + Duration::from_millis(timeout_ms).min(subject::PROMPT_LIMIT),
+            )
+            .await?;
         let timeout_ms = timeout_ms.saturating_sub(started.elapsed().as_millis() as u64);
         if timeout_ms == 0 {
             return Err(BrokerError::new(
@@ -287,6 +297,8 @@ impl Broker {
         if expected_manifest.is_some_and(|expected| manifest_digest(&app) != expected) {
             return Err(manifest_changed());
         }
+        // Another process of the app may no longer mean the same item.
+        let described = described.filter(|described| described.connection_id == app.connection_id);
         let descriptor = function(&app, function_id)?;
         self.review_policy(descriptor)?;
         let (input_validator, output_validator) = &app.validators[function_id];
@@ -305,7 +317,16 @@ impl Broker {
         let digest = arguments_digest(&arguments);
         let preview = arguments_preview(&arguments);
         let target_rule = target::rule(app_id, function_id, preview.as_deref());
-        let invocation = Invocation {
+        let approval_key = SessionPermissionKey {
+            permission: PermissionKey {
+                agent_id: peer.credential_id.clone(),
+                app_id: app_id.to_owned(),
+                function_id: function_id.to_owned(),
+            },
+            session_id,
+            arguments: Some(target::once_key(&digest, target_rule.as_deref())),
+        };
+        let mut invocation = Invocation {
             invocation_id: app_invocation_id,
             function_id: function_id.to_owned(),
             arguments,
@@ -317,10 +338,13 @@ impl Broker {
             deadline_unix_ms: now_unix_ms()
                 .saturating_add(timeout.as_millis().try_into().unwrap_or(u64::MAX)),
             idempotency_key,
+            // Reserves room in the size check; replaced once consent is consumed.
+            approved_subject: Some("0".repeat(128)),
         };
         // Check the larger app frame before consuming consent.
-        let message = BrokerToApp::Invoke { invocation };
-        if serde_json::to_vec(&message).is_ok_and(|bytes| bytes.len() > MAX_FRAME_BYTES) {
+        if serde_json::to_vec(&json!({"type": "invoke", "invocation": &invocation}))
+            .is_ok_and(|bytes| bytes.len() > MAX_FRAME_BYTES)
+        {
             return Err(BrokerError::new(
                 "invalid_input",
                 "The arguments are too large to deliver to the app",
@@ -358,7 +382,10 @@ impl Broker {
                     "Commit report retention is full; retry later",
                 ));
             }
-            self.authorize(
+            self.require_active(peer)?;
+            let mut policy = self.policy()?;
+            self.authorize_with(
+                &mut policy,
                 invocation_id,
                 peer,
                 session_id,
@@ -368,7 +395,10 @@ impl Broker {
                 preview,
                 true,
                 require_once,
+                described.as_ref(),
             )?;
+            invocation.approved_subject = policy.approved_subject(&approval_key);
+            drop(policy);
             if let Some(ledger) = commits.as_mut() {
                 ledger
                     .admit(
@@ -409,7 +439,7 @@ impl Broker {
                     result_sender,
                 },
             );
-            permit.send(message);
+            permit.send(BrokerToApp::Invoke { invocation });
         }
         drop(apps);
         let _guard = InvocationGuard {
@@ -523,6 +553,9 @@ impl Broker {
                 );
                 self.state
                     .end_commit(app_invocation_id, AuditOutcome::AppError);
+                if code == subject::TARGET_CHANGED {
+                    self.forget_changed_subject(&approval_key, &digest);
+                }
                 Err(BrokerError::new(
                     safe_code(&code),
                     bounded_message(&message),
@@ -601,8 +634,44 @@ impl Broker {
         preview: Option<String>,
         consume_once: bool,
         require_once: bool,
+        described: Option<&subject::Described>,
     ) -> Result<(), BrokerError> {
         self.require_active(peer)?;
+        self.authorize_with(
+            &mut *self.policy()?,
+            request_id,
+            peer,
+            session_id,
+            app,
+            function,
+            digest,
+            preview,
+            consume_once,
+            require_once,
+            described,
+        )
+    }
+
+    /// Decides under the caller's policy lock, so the grant a call uses and the
+    /// item it was given for are read together.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Keeps the complete credential, session and function binding explicit at the authorization boundary."
+    )]
+    fn authorize_with(
+        &self,
+        policy: &mut EphemeralPolicy,
+        request_id: Uuid,
+        peer: &AuthenticatedPeer,
+        session_id: Uuid,
+        app: &RegisteredApp,
+        function: &FunctionDescriptor,
+        digest: &str,
+        preview: Option<String>,
+        consume_once: bool,
+        require_once: bool,
+        described: Option<&subject::Described>,
+    ) -> Result<(), BrokerError> {
         if self
             .state
             .store
@@ -636,7 +705,6 @@ impl Broker {
             app_id: app.registration.app.id.clone(),
             function_id: function.id.clone(),
         };
-        let mut policy = self.policy()?;
         let remembered =
             self.state
                 .store
@@ -797,26 +865,27 @@ impl Broker {
         }
 
         // A consent decision must cover the exact arguments shown to the user.
-        let mut existing = None;
-        policy.pending.retain(|_, pending| {
-            if pending.agent_id != peer.credential_id
-                || pending.session_id != session_id
-                || pending.app_id != app.registration.app.id
-                || pending.function_id != function.id
-            {
-                return true;
-            }
-            let same = pending.arguments_sha256.as_deref() == Some(digest)
-                && pending.allowed_consent == allowed
-                && pending.app_grants == app_grants;
-            if same {
-                existing = Some(pending.request_id);
-            }
-            same
-        });
+        // A new request replaces an earlier one for the function, once it can be shown.
+        let replaced = |pending: &PendingConsent| {
+            pending.agent_id == peer.credential_id
+                && pending.session_id == session_id
+                && pending.app_id == app.registration.app.id
+                && pending.function_id == function.id
+        };
+        let existing = policy
+            .pending
+            .values()
+            .find(|pending| {
+                replaced(pending)
+                    && pending.arguments_sha256.as_deref() == Some(digest)
+                    && pending.allowed_consent == allowed
+                    && pending.app_grants == app_grants
+            })
+            .map(|pending| pending.request_id);
         let request_id = existing.unwrap_or_else(Uuid::new_v4);
         if existing.is_none() {
-            if policy.pending.len() >= MAX_PENDING_CONSENT {
+            let others = || policy.pending.values().filter(|pending| !replaced(pending));
+            if others().count() >= MAX_PENDING_CONSENT {
                 return Err(BrokerError::new(
                     "broker_busy",
                     "Too many pending consent requests",
@@ -831,6 +900,19 @@ impl Broker {
                     "The complete change is too large to review. Split it into smaller changes.",
                 ));
             }
+            let subject = match described {
+                Some(described) => described.clone(),
+                None if subject::describes(function) => {
+                    return Err(BrokerError::new(
+                        subject::SUBJECT_REQUIRED,
+                        "The permission changed during the call. Try again.",
+                    ));
+                }
+                None => subject::Described {
+                    unknown: function.risk == crate::protocol::FunctionRisk::Destructive,
+                    ..Default::default()
+                },
+            };
             let request = PendingConsent {
                 request_id,
                 agent_id: peer.credential_id.clone(),
@@ -848,10 +930,12 @@ impl Broker {
                 arguments_preview: preview,
                 app_grants,
                 new_function,
+                subject: subject.rows,
+                subject_complete: subject.complete,
+                subject_unknown: subject.unknown,
+                subject_version: subject.version,
             };
-            let batch = policy
-                .pending
-                .values()
+            let batch = others()
                 .chain(std::iter::once(&request))
                 .collect::<Vec<_>>();
             if serde_json::to_vec(&batch).map_or(true, |bytes| bytes.len() > MAX_FRAME_BYTES - 1024)
@@ -861,6 +945,7 @@ impl Broker {
                     "Finish a pending review before requesting another.",
                 ));
             }
+            policy.pending.retain(|_, pending| !replaced(pending));
             policy.pending.insert(request_id, request);
         }
         self.state.store.audit(
@@ -906,11 +991,11 @@ impl Broker {
     }
 }
 
-fn manifest_digest(app: &RegisteredApp) -> String {
+pub(super) fn manifest_digest(app: &RegisteredApp) -> String {
     arguments_digest(&json!(app.registration.as_ref()))
 }
 
-fn manifest_changed() -> BrokerError {
+pub(super) fn manifest_changed() -> BrokerError {
     BrokerError::new(
         "manifest_changed",
         "The app's function catalog changed. Inspect it again.",

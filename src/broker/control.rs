@@ -182,13 +182,9 @@ impl Broker {
                 }
                 {
                     let mut policy = self.policy()?;
-                    policy.once.retain(|key, _| {
-                        key.permission.agent_id != credential_id
-                            && key.permission.app_id != credential_id
-                    });
-                    policy.sessions.retain(|key| {
-                        key.permission.agent_id != credential_id
-                            && key.permission.app_id != credential_id
+                    policy.forget(|key| {
+                        key.permission.agent_id == credential_id
+                            || key.permission.app_id == credential_id
                     });
                     policy.pending.retain(|_, pending| {
                         pending.agent_id != credential_id && pending.app_id != credential_id
@@ -269,7 +265,7 @@ impl Broker {
                     function_id: function.to_owned(),
                 };
                 let matches = |candidate: Option<&str>| rule.is_none() || rule == candidate;
-                policy.once.retain(|session, _| {
+                let kept = |session: &SessionPermissionKey| {
                     session.permission != key
                         || !matches(
                             session
@@ -277,7 +273,9 @@ impl Broker {
                                 .as_deref()
                                 .and_then(|v| v.split_once('#').map(|(_, target)| target)),
                         )
-                });
+                };
+                policy.once.retain(|session, _| kept(session));
+                policy.approved.retain(|session, _| kept(session));
                 policy.sessions.retain(|session| {
                     session.permission != key || !matches(session.arguments.as_deref())
                 });
@@ -422,8 +420,7 @@ impl Broker {
             return Ok(ControlPayload::Decided);
         }
         let matches = |key: &PermissionKey| key.agent_id == agent_id && key.app_id == app_id;
-        policy.once.retain(|key, _| !matches(&key.permission));
-        policy.sessions.retain(|key| !matches(&key.permission));
+        policy.forget(|key| matches(&key.permission));
         policy
             .pending
             .retain(|_, pending| pending.agent_id != agent_id || pending.app_id != app_id);
@@ -475,6 +472,16 @@ impl Broker {
             pending.arguments_preview.as_deref(),
         );
         let cancel_key = (decision == ConsentDecision::Never).then(|| key.clone());
+        // Bind before granting, so a full table never leaves a grant unbound.
+        if !matches!(decision, ConsentDecision::Never | ConsentDecision::Deny) {
+            Self::bind_subject(
+                &mut policy,
+                &pending,
+                key.clone(),
+                rule.as_deref(),
+                decision,
+            )?;
+        }
         match decision {
             ConsentDecision::Once => {
                 require_scope(&pending, ConsentScope::Once)?;
@@ -561,8 +568,7 @@ impl Broker {
                             "Permission state could not be updated",
                         )
                     })?;
-                policy.once.retain(|session, _| session.permission != key);
-                policy.sessions.retain(|session| session.permission != key);
+                policy.forget(|session| session.permission == key);
                 policy.pending.retain(|_, other| {
                     other.agent_id != key.agent_id
                         || other.app_id != key.app_id

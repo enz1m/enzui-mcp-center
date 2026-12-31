@@ -273,10 +273,7 @@ impl Broker {
             if let Ok(mut policy) = self.policy()
                 && !installed
             {
-                policy.once.retain(|key, _| key.permission.app_id != app_id);
-                policy
-                    .sessions
-                    .retain(|key| key.permission.app_id != app_id);
+                policy.forget(|key| key.permission.app_id == app_id);
                 policy.pending.retain(|_, pending| pending.app_id != app_id);
             }
         }

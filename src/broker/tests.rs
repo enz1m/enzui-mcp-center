@@ -229,6 +229,7 @@ impl ConsentFixture {
             arguments_preview(arguments),
             true,
             false,
+            None,
         )
     }
 
@@ -347,6 +348,10 @@ fn pending_consent(request_id: Uuid) -> PendingConsent {
         arguments_preview: None,
         app_grants: Vec::new(),
         new_function: false,
+        subject: Vec::new(),
+        subject_complete: false,
+        subject_unknown: false,
+        subject_version: None,
     }
 }
 
@@ -554,6 +559,7 @@ async fn outside_content_can_require_once_despite_an_existing_allow() {
             arguments_preview(&args),
             true,
             true,
+            None,
         )
     };
     let error = review().unwrap_err();
@@ -712,6 +718,7 @@ async fn an_app_grant_covers_its_kind_until_revoked_and_never_grows_by_itself() 
             arguments_preview(&args),
             true,
             true,
+            None,
         )
     };
     let offered = |error: &BrokerError| {

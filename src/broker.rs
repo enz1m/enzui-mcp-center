@@ -3,6 +3,7 @@
 mod agent;
 mod control;
 mod grants;
+mod subject;
 mod target;
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -70,7 +71,8 @@ pub struct Broker {
     config: BrokerConfig,
     state: Arc<BrokerState>,
     installed: Option<Arc<Installed>>,
-    activation: Arc<tokio::sync::Mutex<()>>,
+    /// One lock per app, so a slow start holds up only calls to that app.
+    activation: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
     cold_calls: Arc<tokio::sync::Semaphore>,
     require_user_review: Arc<std::sync::atomic::AtomicBool>,
 }
@@ -184,6 +186,8 @@ struct EphemeralPolicy {
     /// exact arguments) until the unix-ms deadline: a retry of the same call
     /// is refused instead of opening the prompt again at once.
     declined: HashMap<SessionPermissionKey, u64>,
+    /// The item each approved call was approved for, keyed like `once`.
+    approved: HashMap<SessionPermissionKey, subject::ApprovedSubject>,
 }
 
 /// How long a declined call stays declined before it may ask again.
@@ -297,7 +301,7 @@ impl Broker {
         Ok(Self {
             config,
             installed: None,
-            activation: Arc::new(tokio::sync::Mutex::new(())),
+            activation: Arc::default(),
             cold_calls: Arc::new(tokio::sync::Semaphore::new(8)),
             require_user_review: Arc::new(std::sync::atomic::AtomicBool::new(
                 store.interaction_policy()?,
@@ -418,8 +422,7 @@ impl Broker {
             }
             self.cancel_matching(|pending| pending.app_id == id);
             let mut policy = self.policy()?;
-            policy.once.retain(|key, _| key.permission.app_id != id);
-            policy.sessions.retain(|key| key.permission.app_id != id);
+            policy.forget(|key| key.permission.app_id == id);
             policy.pending.retain(|_, request| request.app_id != id);
         }
         if failed {
@@ -501,6 +504,7 @@ impl Broker {
         arguments: &Value,
         timeout_ms: u64,
         require_once: bool,
+        expected_manifest: Option<&str>,
     ) -> Result<(), BrokerError> {
         if self.state.apps.read().await.contains_key(app_id) {
             return Ok(());
@@ -509,10 +513,13 @@ impl Broker {
         let app = apps.get(app_id).ok_or_else(|| {
             BrokerError::new("app_unavailable", "The app is not installed or running")
         })?;
+        if expected_manifest.is_some_and(|expected| agent::manifest_digest(app) != expected) {
+            return Err(agent::manifest_changed());
+        }
         let descriptor = function(app, function_id)?;
         self.review_policy(descriptor)?;
         validate_compiled(&app.validators[function_id].0, arguments, "arguments")?;
-        self.authorize(
+        let asks = match self.authorize(
             invocation_id,
             peer,
             session,
@@ -522,15 +529,35 @@ impl Broker {
             arguments_preview(arguments),
             false,
             require_once,
-        )?;
+            None,
+        ) {
+            Ok(()) => false,
+            // Only the running app can say what the person is about to be asked.
+            Err(error) if error.code == subject::SUBJECT_REQUIRED => true,
+            Err(error) => return Err(error),
+        };
+        let (limit, timed_out): (_, fn(&'static str) -> BrokerError) = if asks {
+            (subject::PROMPT_LIMIT, |_| subject::try_again())
+        } else {
+            (Duration::from_secs(15), |message| {
+                BrokerError::new("activation_timeout", message)
+            })
+        };
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(timeout_ms).min(limit);
         let _admission = self
             .cold_calls
             .try_acquire()
             .map_err(|_| BrokerError::new("broker_busy", "Too many app activations pending"))?;
-        let deadline = tokio::time::Instant::now() + Duration::from_millis(timeout_ms.min(15_000));
-        let _activation = tokio::time::timeout_at(deadline, self.activation.lock())
+        let activation = Arc::clone(
+            self.activation
+                .lock()
+                .expect("activation lock")
+                .entry(app_id.to_owned())
+                .or_default(),
+        );
+        let _activation = tokio::time::timeout_at(deadline, activation.lock())
             .await
-            .map_err(|_| BrokerError::new("activation_timeout", "App activation timed out"))?;
+            .map_err(|_| timed_out("App activation timed out"))?;
         self.refresh_installed().await?;
         if self.state.apps.read().await.contains_key(app_id) {
             return Ok(());
@@ -568,7 +595,7 @@ impl Broker {
                 .status(),
         )
         .await
-        .map_err(|_| BrokerError::new("activation_timeout", "User manager did not answer"))?
+        .map_err(|_| timed_out("User manager did not answer"))?
         .map_err(|_| BrokerError::new("activation_failed", "User manager is unavailable"))?;
         if !status.success() {
             return Err(BrokerError::new(
@@ -597,10 +624,7 @@ impl Broker {
             }
             tokio::time::sleep(Duration::from_millis(40)).await;
         }
-        Err(BrokerError::new(
-            "activation_timeout",
-            "App did not register before its deadline",
-        ))
+        Err(timed_out("App did not register before its deadline"))
     }
 
     /// Serves until SIGINT or SIGTERM.

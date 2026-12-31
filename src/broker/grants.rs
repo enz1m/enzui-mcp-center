@@ -99,9 +99,14 @@ pub(crate) fn contracts(registration: &AppRegistration) -> Result<Vec<crate::sto
         .functions
         .iter()
         .map(|function| {
+            // Being able to describe a call does not change what was agreed to.
+            let mut contract = function.clone();
+            contract
+                .required_capabilities
+                .retain(|capability| capability != super::subject::DESCRIBE_CAPABILITY);
             Ok(crate::store::Contract {
                 function_id: function.id.clone(),
-                digest: hex::encode(Sha256::digest(serde_json::to_vec(function)?)),
+                digest: hex::encode(Sha256::digest(serde_json::to_vec(&contract)?)),
                 required: required(&registration.app.id, function),
             })
         })

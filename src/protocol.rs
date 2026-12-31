@@ -254,6 +254,7 @@ pub enum BrokerToApp {
     Registered,
     RegistrationRejected { message: String },
     Invoke { invocation: Invocation },
+    Describe { invocation: Invocation },
     Cancel { invocation_id: Uuid, reason: String },
 }
 
@@ -282,6 +283,10 @@ pub struct Invocation {
     pub caller: AgentCaller,
     pub deadline_unix_ms: u64,
     pub idempotency_key: Option<String>,
+    /// The version of the item the person approved this call for. Sent only to
+    /// an app that describes its items.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approved_subject: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -590,6 +595,31 @@ pub struct PendingConsent {
     /// in this form when the person gave the grant.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub new_function: bool,
+    /// The existing item the call changes, in the owning app's words: bounded
+    /// single lines of untrusted text.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub subject: Vec<SubjectRow>,
+    /// The subject says everything the arguments do.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub subject_complete: bool,
+    /// The app could not say which item the call changes.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub subject_unknown: bool,
+    #[serde(skip)]
+    pub(crate) subject_version: Option<String>,
+}
+
+/// One line about the item a call changes.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SubjectRow {
+    /// A lowercase token such as `mail` or `when`; the prompt words it.
+    pub label: String,
+    /// Text from the app's data, on one short line.
+    pub value: String,
+    /// The longer text, when `value` leaves out its end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub full: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

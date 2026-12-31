@@ -385,3 +385,5 @@ mod permissions;
 mod policy;
 #[path = "security/reports.rs"]
 mod reports;
+#[path = "security/subject.rs"]
+mod subject;

@@ -149,6 +149,38 @@ digest of the arguments a `once` approval (and a `session` approval of a
 complete pretty JSON (absent for an empty object), limited to 256 KiB. Larger
 requests that would need a prompt are refused before approval. Only the control role
 receives pending requests; the audit log still never stores arguments.
+
+### What a call changes
+
+A `mutating` or `destructive` function whose `required_capabilities` contain
+`consent.describe` can say what a call would change. Before asking a person about
+such a call, the broker starts the app if needed and sends a `describe` frame with
+the same fields as `invoke`. The app looks the item up in its own data, changes
+nothing and completes with
+`{"rows":[{"label":"mail","value":"…","quoted":true}],"complete":true,"version":"…"}`.
+`quoted` marks a name or text somebody wrote; `cut` marks a value whose end the app
+left out. Both default to false.
+
+A person is asked only about an answer the prompt can show. When the app does not
+answer within 12 s including its start, fails with `loading` or `app_busy`, or sends
+something else, the agent gets `try_again`. Every other failure of the app reaches the agent
+as `target_unavailable`, without the reason, because nobody has allowed the agent
+to learn anything yet.
+
+The pending request then carries `subject`, at most twelve rows. A `value` is one
+bounded line: quoted text stands in quotation marks, characters that would be
+invisible, reorder the line or look like another one are spelled out, and `…` after
+the text marks a shortened value, whose longer text is in `full`.
+`subject_complete` is set when the rows say everything the arguments do and nothing
+was shortened. `subject_unknown` is set for a `destructive` function that has no
+description. Values are untrusted text from the app's data.
+
+A positive decision binds the exact call to `version`. The next matching
+`invoke` frame carries it as `approved_subject`, and the app must fail with
+`target_changed`, without acting, when the item no longer has that version. A
+`session` grant of a `destructive` call keeps the binding for every use and ends
+at the first `target_changed`.
+
 A `deny` decision is remembered briefly: the same agent session retrying the same
 function with the same arguments within 60 s gets `permission_denied` instead of a
 new prompt; other arguments, other sessions and later retries are asked as usual.
