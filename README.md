@@ -90,3 +90,7 @@ calls activate their matching systemd user unit. See
 
 Original code is dual licensed under [MIT](LICENSE-MIT) or
 [Apache-2.0](LICENSE-APACHE). Dependencies retain their upstream notices.
+
+## Community
+
+Questions, ideas or something to show? Join the [enzimOS forum](https://forum.enzim.dev).
