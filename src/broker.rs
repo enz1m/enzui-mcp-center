@@ -584,25 +584,15 @@ impl Broker {
             ));
         }
         // User-manager activation gives the app its own sandbox instead of inheriting the broker's read-only home.
-        let status = tokio::time::timeout_at(
-            deadline,
-            tokio::process::Command::new("/usr/bin/systemctl")
-                .args(["--user", "start", "--no-block", "--", &unit])
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .kill_on_drop(true)
-                .status(),
-        )
-        .await
-        .map_err(|_| timed_out("User manager did not answer"))?
-        .map_err(|_| BrokerError::new("activation_failed", "User manager is unavailable"))?;
-        if !status.success() {
-            return Err(BrokerError::new(
-                "activation_failed",
-                "The installed app unit could not start",
-            ));
-        }
+        let mut worker = tokio::process::Command::new("/usr/bin/systemctl")
+            .args(["--user", "start", "--wait", "--", &unit])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .map_err(|_| BrokerError::new("activation_failed", "User manager is unavailable"))?;
+        let mut ended = None;
         while tokio::time::Instant::now() < deadline {
             self.require_active(peer)?;
             self.refresh_installed().await?;
@@ -621,6 +611,20 @@ impl Broker {
                     "app_unavailable",
                     "App was removed during activation",
                 ));
+            }
+            if let Ok(Some(status)) = worker.try_wait() {
+                // A window of the app may have taken over and still be connecting.
+                let ended = ended.get_or_insert_with(tokio::time::Instant::now);
+                if ended.elapsed() >= Duration::from_secs(2) {
+                    return Err(if status.success() {
+                        nothing_open(&app.registration.app.name)
+                    } else {
+                        BrokerError::new(
+                            "activation_failed",
+                            "The installed app unit could not start",
+                        )
+                    });
+                }
             }
             tokio::time::sleep(Duration::from_millis(40)).await;
         }
@@ -880,6 +884,16 @@ fn safe_code(code: &str) -> String {
 
 fn bounded_message(message: &str) -> String {
     message.chars().take(512).collect()
+}
+
+/// An app whose tools need an open document ends its worker at once.
+fn nothing_open(app: &str) -> BrokerError {
+    BrokerError::new(
+        "nothing_open",
+        format!(
+            "No document is open in {app}, and its tools work only on an open one. Nothing was done. The file tools can change a file on disk."
+        ),
+    )
 }
 
 async fn remove_stale_socket(path: &std::path::Path) -> Result<()> {

@@ -167,6 +167,9 @@ something else, the agent gets `try_again`. Every other failure of the app reach
 as `target_unavailable`, without the reason, because nobody has allowed the agent
 to learn anything yet.
 
+An app whose functions need an open document ends its worker with status 0. When no window
+of the app registers within two seconds of that, the agent gets `nothing_open`.
+
 The pending request then carries `subject`, at most twelve rows. A `value` is one
 bounded line: quoted text stands in quotation marks, characters that would be
 invisible, reorder the line or look like another one are spelled out, and `…` after
